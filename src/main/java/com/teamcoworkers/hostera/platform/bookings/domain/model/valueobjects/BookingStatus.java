@@ -1,14 +1,6 @@
 package com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/**
- * Lifecycle state of a booking, written in the API with the same kebab-case values as the frontend.
- * <p>
- * Pending, confirmed and checked-in bookings are active: they hold their room for the stay.
- * Cancelled, no-show and checked-out bookings are closed and release it.
- * </p>
- */
+/** Status of a booking along the stay. */
 public enum BookingStatus {
     PENDING("pending"),
     CONFIRMED("confirmed"),
@@ -23,26 +15,23 @@ public enum BookingStatus {
         this.value = value;
     }
 
+    /** @return the name exchanged with the clients, in kebab case */
     public String value() {
         return value;
     }
 
-    /** @return whether the booking still holds its room for the stay */
-    public boolean isActive() {
+    /** @return whether a booking with this status holds its room for the nights of the stay */
+    public boolean holdsRoom() {
         return this == PENDING || this == CONFIRMED || this == CHECKED_IN;
     }
 
-    /** @return whether the stay ended in a way that must close the guest's access */
-    public boolean endsGuestAccess() {
-        return this == CHECKED_OUT || this == CANCELLED;
-    }
-
     public static BookingStatus fromValue(String value) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException("Booking status is required");
-        return Arrays.stream(values())
-                .filter(status -> status.value.equals(value.trim()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Booking status must be one of pending, confirmed, checked-in, checked-out, cancelled or no-show"));
+        if (value != null) {
+            var normalized = value.trim().replace("_", "-");
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(normalized) || candidate.value.replace("-", "").equalsIgnoreCase(normalized))
+                    return candidate;
+        }
+        throw new IllegalArgumentException("'%s' is not a valid booking status".formatted(value));
     }
 }

@@ -5,15 +5,18 @@ import com.teamcoworkers.hostera.platform.bookings.domain.repositories.PaymentRe
 import com.teamcoworkers.hostera.platform.bookings.infrastructure.persistence.jpa.assemblers.PaymentPersistenceAssembler;
 import com.teamcoworkers.hostera.platform.bookings.infrastructure.persistence.jpa.repositories.PaymentPersistenceRepository;
 import com.teamcoworkers.hostera.platform.shared.infrastructure.events.DomainEventPublisher;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
+/** Repository adapter that bridges the payment domain repository with Spring Data JPA. */
 @Repository
 public class PaymentRepositoryImpl implements PaymentRepository {
-
     private final PaymentPersistenceRepository persistenceRepository;
     private final DomainEventPublisher domainEventPublisher;
 
@@ -23,43 +26,36 @@ public class PaymentRepositoryImpl implements PaymentRepository {
     }
 
     @Override
-    public Optional<Payment> findById(Long id) {
-        return persistenceRepository.findById(id).map(PaymentPersistenceAssembler::toDomainFromPersistence);
-    }
-
-    @Override
-    public List<Payment> findAll() {
-        return persistenceRepository.findAll(Sort.by("id")).stream()
+    public List<Payment> findAllByBookingId(Long bookingId) {
+        return persistenceRepository.findAllByBookingIdOrderByPaidAtAscIdAsc(bookingId).stream()
                 .map(PaymentPersistenceAssembler::toDomainFromPersistence).toList();
     }
 
     @Override
     public List<Payment> findAllByPropertyId(Long propertyId) {
-        return persistenceRepository.findAllByPropertyIdOrderByIdAsc(propertyId).stream()
+        return persistenceRepository.findAllByPropertyIdOrderByPaidAtDescIdDesc(propertyId).stream()
                 .map(PaymentPersistenceAssembler::toDomainFromPersistence).toList();
     }
 
     @Override
-    public List<Payment> findAllByBookingId(Long bookingId) {
-        return persistenceRepository.findAllByBookingIdOrderByIdAsc(bookingId).stream()
-                .map(PaymentPersistenceAssembler::toDomainFromPersistence).toList();
+    public Optional<Payment> findByBookingIdAndIdempotencyKey(Long bookingId, String idempotencyKey) {
+        return persistenceRepository.findByBookingIdAndIdempotencyKey(bookingId, idempotencyKey)
+                .map(PaymentPersistenceAssembler::toDomainFromPersistence);
     }
 
     @Override
-    public boolean existsById(Long id) {
-        return persistenceRepository.existsById(id);
+    public Map<Long, BigDecimal> sumAmountsByBookingIds(Collection<Long> bookingIds) {
+        if (bookingIds.isEmpty()) return Map.of();
+        return persistenceRepository.findAllByBookingIdIn(bookingIds).stream()
+                .collect(Collectors.groupingBy(payment -> payment.getBookingId(),
+                        Collectors.reducing(BigDecimal.ZERO, payment -> payment.getAmount(), BigDecimal::add)));
     }
 
     @Override
     public Payment save(Payment payment) {
-        var saved = persistenceRepository.save(PaymentPersistenceAssembler.toPersistenceFromDomain(payment));
+        var saved = persistenceRepository.saveAndFlush(PaymentPersistenceAssembler.toPersistenceFromDomain(payment));
         domainEventPublisher.publishAndClearEvents(payment);
         return PaymentPersistenceAssembler.toDomainFromPersistence(saved);
-    }
-
-    @Override
-    public void deleteById(Long id) {
-        persistenceRepository.deleteById(id);
     }
 
     @Override

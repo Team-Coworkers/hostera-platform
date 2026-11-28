@@ -1,18 +1,19 @@
 package com.teamcoworkers.hostera.platform.bookings.application.internal.queryservices;
 
-import com.teamcoworkers.hostera.platform.bookings.application.queries.GetAllPaymentsQuery;
-import com.teamcoworkers.hostera.platform.bookings.application.queries.GetPaymentByIdQuery;
+import com.teamcoworkers.hostera.platform.bookings.application.queries.GetAllPaymentsByBookingIdQuery;
+import com.teamcoworkers.hostera.platform.bookings.application.queries.GetAllPaymentsByPropertyIdQuery;
+import com.teamcoworkers.hostera.platform.bookings.application.queries.GetPaidAmountsByBookingIdsQuery;
 import com.teamcoworkers.hostera.platform.bookings.application.queryservices.PaymentQueryService;
 import com.teamcoworkers.hostera.platform.bookings.domain.model.aggregates.Payment;
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.PaymentRepository;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
 @Service
 public class PaymentQueryServiceImpl implements PaymentQueryService {
-
     private final PaymentRepository paymentRepository;
 
     public PaymentQueryServiceImpl(PaymentRepository paymentRepository) {
@@ -20,18 +21,17 @@ public class PaymentQueryServiceImpl implements PaymentQueryService {
     }
 
     @Override
-    public List<Payment> handle(GetAllPaymentsQuery query) {
-        var payments = query.bookingId() != null
-                ? paymentRepository.findAllByBookingId(query.bookingId())
-                : query.propertyId() != null ? paymentRepository.findAllByPropertyId(query.propertyId())
-                : paymentRepository.findAll();
-        return payments.stream()
-                .filter(payment -> query.propertyId() == null || query.propertyId().equals(payment.getPropertyId()))
-                .toList();
+    public List<Payment> handle(GetAllPaymentsByBookingIdQuery query) {
+        return paymentRepository.findAllByBookingId(query.bookingId());
     }
 
     @Override
-    public Optional<Payment> handle(GetPaymentByIdQuery query) {
-        return paymentRepository.findById(query.paymentId());
+    public List<Payment> handle(GetAllPaymentsByPropertyIdQuery query) {
+        return paymentRepository.findAllByPropertyId(query.propertyId());
+    }
+
+    @Override
+    public Map<Long, BigDecimal> handle(GetPaidAmountsByBookingIdsQuery query) {
+        return paymentRepository.sumAmountsByBookingIds(query.bookingIds());
     }
 }

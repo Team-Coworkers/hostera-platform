@@ -1,12 +1,11 @@
 package com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** How a payment was collected, with the same kebab-case values as the frontend. */
+/** How a payment was received. */
 public enum PaymentMethod {
     CASH("cash"),
     CARD_TERMINAL("card-terminal"),
-    BANK_TRANSFER("bank-transfer");
+    BANK_TRANSFER("bank-transfer"),
+    OTHER("other");
 
     private final String value;
 
@@ -14,16 +13,18 @@ public enum PaymentMethod {
         this.value = value;
     }
 
+    /** @return the name exchanged with the clients, in kebab case */
     public String value() {
         return value;
     }
 
     public static PaymentMethod fromValue(String value) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException("Payment method is required");
-        return Arrays.stream(values())
-                .filter(method -> method.value.equals(value.trim()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Payment method must be one of cash, card-terminal or bank-transfer"));
+        if (value != null) {
+            var normalized = value.trim().replace("_", "-");
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(normalized) || candidate.value.replace("-", "").equalsIgnoreCase(normalized))
+                    return candidate;
+        }
+        throw new IllegalArgumentException("'%s' is not a valid payment method".formatted(value));
     }
 }

@@ -4,11 +4,14 @@ import com.teamcoworkers.hostera.platform.bookings.infrastructure.persistence.jp
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface PaymentPersistenceRepository extends JpaRepository<PaymentPersistenceEntity, Long> {
-    List<PaymentPersistenceEntity> findAllByPropertyIdOrderByIdAsc(Long propertyId);
-
-    List<PaymentPersistenceEntity> findAllByBookingIdOrderByIdAsc(Long bookingId);
+    List<PaymentPersistenceEntity> findAllByBookingIdOrderByPaidAtAscIdAsc(Long bookingId);
+    List<PaymentPersistenceEntity> findAllByPropertyIdOrderByPaidAtDescIdDesc(Long propertyId);
+    List<PaymentPersistenceEntity> findAllByBookingIdIn(Collection<Long> bookingIds);
+    Optional<PaymentPersistenceEntity> findByBookingIdAndIdempotencyKey(Long bookingId, String idempotencyKey);
 }
