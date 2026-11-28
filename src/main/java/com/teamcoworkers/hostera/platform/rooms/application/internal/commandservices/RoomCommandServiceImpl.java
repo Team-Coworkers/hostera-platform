@@ -1,95 +1,73 @@
 package com.teamcoworkers.hostera.platform.rooms.application.internal.commandservices;
 
-import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
 import com.teamcoworkers.hostera.platform.rooms.application.commands.CreateRoomCommand;
-import com.teamcoworkers.hostera.platform.rooms.application.commands.DeleteRoomCommand;
 import com.teamcoworkers.hostera.platform.rooms.application.commands.UpdateRoomCommand;
 import com.teamcoworkers.hostera.platform.rooms.application.commandservices.RoomCommandService;
+import com.teamcoworkers.hostera.platform.rooms.application.errors.RoomError;
+import com.teamcoworkers.hostera.platform.rooms.application.internal.outboundservices.acl.ExternalPropertyService;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.Room;
-import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.RoomType;
-import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.RoomStatus;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomRepository;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomTypeRepository;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
 
+/** Creates and changes rooms. */
 @Service
 public class RoomCommandServiceImpl implements RoomCommandService {
     private final RoomRepository roomRepository;
     private final RoomTypeRepository roomTypeRepository;
-    private final OrganizationsContextFacade organizationsContextFacade;
+    private final ExternalPropertyService externalPropertyService;
 
     public RoomCommandServiceImpl(RoomRepository roomRepository, RoomTypeRepository roomTypeRepository,
-                                  OrganizationsContextFacade organizationsContextFacade) {
+                                  ExternalPropertyService externalPropertyService) {
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
-        this.organizationsContextFacade = organizationsContextFacade;
+        this.externalPropertyService = externalPropertyService;
     }
 
     @Override
-    public Result<Room, ApplicationError> handle(CreateRoomCommand command) {
-        var referenceError = findReferenceError(command.propertyId(), command.roomTypeId());
-        if (referenceError.isPresent()) return Result.failure(referenceError.get());
-        if (command.number() != null && roomRepository.existsByPropertyIdAndNumber(command.propertyId(), command.number().trim()))
-            return Result.failure(ApplicationError.conflict("Room", "Number '%s' already exists in the property".formatted(command.number())));
+    public Result<Room, RoomError> handle(CreateRoomCommand command) {
+        Room room;
         try {
-            var room = new Room(command.propertyId(), command.number(), command.roomTypeId(), command.floor());
-            if (hasText(command.status())) room.changeStatus(RoomStatus.fromValue(command.status()));
-            return Result.success(roomRepository.save(room));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("room", e.getMessage()));
-        } catch (IllegalStateException e) {
-            return Result.failure(ApplicationError.businessRuleViolation("room-status-transition", e.getMessage()));
+            room = new Room(command.propertyId(), command.number(), command.roomTypeId(), command.floor());
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(RoomError.INVALID_INPUT);
         }
+        if (!externalPropertyService.existsProperty(room.getPropertyId())) return Result.failure(RoomError.PROPERTY_NOT_FOUND);
+        var roomTypeError = validateRoomType(room.getPropertyId(), room.getRoomTypeId(), null);
+        if (roomTypeError.isPresent()) return Result.failure(roomTypeError.get());
+        if (roomRepository.existsByPropertyIdAndNumberAndIdIsNot(room.getPropertyId(), room.getNumber(), null))
+            return Result.failure(RoomError.DUPLICATE_ROOM_NUMBER);
+        return Result.success(roomRepository.save(room));
     }
 
     @Override
-    public Result<Room, ApplicationError> handle(UpdateRoomCommand command) {
-        var existing = roomRepository.findById(command.roomId());
-        if (existing.isEmpty())
-            return Result.failure(ApplicationError.notFound("Room", command.roomId().toString()));
-        var referenceError = findReferenceError(command.propertyId(), command.roomTypeId());
-        if (referenceError.isPresent()) return Result.failure(referenceError.get());
-        if (command.number() != null && roomRepository.existsByPropertyIdAndNumberAndIdIsNot(command.propertyId(), command.number().trim(), command.roomId()))
-            return Result.failure(ApplicationError.conflict("Room", "Number '%s' already exists in the property".formatted(command.number())));
+    public Result<Room, RoomError> handle(UpdateRoomCommand command) {
+        var found = roomRepository.findById(command.roomId());
+        if (found.isEmpty()) return Result.failure(RoomError.ROOM_NOT_FOUND);
+        var room = found.get();
+        var roomTypeError = validateRoomType(room.getPropertyId(), command.roomTypeId(), room.getRoomTypeId());
+        if (roomTypeError.isPresent()) return Result.failure(roomTypeError.get());
+        var number = command.number() == null ? "" : command.number().trim();
+        if (roomRepository.existsByPropertyIdAndNumberAndIdIsNot(room.getPropertyId(), number, room.getId()))
+            return Result.failure(RoomError.DUPLICATE_ROOM_NUMBER);
         try {
-            var room = existing.get().updateInformation(command.propertyId(), command.number(), command.roomTypeId(), command.floor());
-            if (hasText(command.status())) room.changeStatus(RoomStatus.fromValue(command.status()));
-            return Result.success(roomRepository.save(room));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("room", e.getMessage()));
-        } catch (IllegalStateException e) {
-            return Result.failure(ApplicationError.businessRuleViolation("room-status-transition", e.getMessage()));
+            room.updateInformation(command.number(), command.roomTypeId(), command.floor());
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(RoomError.INVALID_INPUT);
         }
+        return Result.success(roomRepository.save(room));
     }
 
-    @Override
-    public Result<Long, ApplicationError> handle(DeleteRoomCommand command) {
-        var existing = roomRepository.findById(command.roomId());
-        if (existing.isEmpty())
-            return Result.failure(ApplicationError.notFound("Room", command.roomId().toString()));
-        if (existing.get().getStatus() == RoomStatus.OCCUPIED)
-            return Result.failure(ApplicationError.businessRuleViolation("room-is-occupied", "An occupied room cannot be deleted"));
-        roomRepository.deleteById(command.roomId());
-        return Result.success(command.roomId());
-    }
-
-    /** The property exists and the room type belongs to it. */
-    private Optional<ApplicationError> findReferenceError(Long propertyId, Long roomTypeId) {
-        if (!organizationsContextFacade.existsPropertyById(propertyId))
-            return Optional.of(ApplicationError.notFound("Property", String.valueOf(propertyId)));
-        var roomType = roomTypeId == null ? Optional.<RoomType>empty() : roomTypeRepository.findById(roomTypeId);
-        if (roomType.isEmpty())
-            return Optional.of(ApplicationError.notFound("Room_Type", String.valueOf(roomTypeId)));
-        if (!roomType.get().getPropertyId().equals(propertyId))
-            return Optional.of(ApplicationError.businessRuleViolation("room-type-of-another-property", "The room type belongs to another property"));
+    /** A room takes an active type of its own property; it may keep a type that became inactive. */
+    private Optional<RoomError> validateRoomType(Long propertyId, Long roomTypeId, Long currentRoomTypeId) {
+        if (roomTypeId == null) return Optional.of(RoomError.INVALID_INPUT);
+        var roomType = roomTypeRepository.findById(roomTypeId);
+        if (roomType.isEmpty()) return Optional.of(RoomError.ROOM_TYPE_NOT_FOUND);
+        if (!roomType.get().getPropertyId().equals(propertyId)) return Optional.of(RoomError.ROOM_TYPE_FROM_ANOTHER_PROPERTY);
+        if (!roomType.get().isActive() && !roomTypeId.equals(currentRoomTypeId)) return Optional.of(RoomError.INACTIVE_ROOM_TYPE);
         return Optional.empty();
-    }
-
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
     }
 }

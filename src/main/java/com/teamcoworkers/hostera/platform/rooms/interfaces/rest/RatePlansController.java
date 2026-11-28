@@ -1,15 +1,18 @@
 package com.teamcoworkers.hostera.platform.rooms.interfaces.rest;
 
-import com.teamcoworkers.hostera.platform.rooms.application.commands.DeleteRatePlanCommand;
 import com.teamcoworkers.hostera.platform.rooms.application.commandservices.RatePlanCommandService;
-import com.teamcoworkers.hostera.platform.rooms.application.queries.GetAllRatePlansQuery;
+import com.teamcoworkers.hostera.platform.rooms.application.errors.RateError;
+import com.teamcoworkers.hostera.platform.rooms.application.internal.outboundservices.acl.ExternalPropertyService;
 import com.teamcoworkers.hostera.platform.rooms.application.queries.GetRatePlanByIdQuery;
 import com.teamcoworkers.hostera.platform.rooms.application.queryservices.RatePlanQueryService;
+import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.RatePlan;
 import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.resources.RatePlanResource;
-import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.resources.SaveRatePlanResource;
-import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.transform.RatePlanResourceFromEntityAssembler;
-import com.teamcoworkers.hostera.platform.shared.interfaces.rest.resources.MessageResource;
-import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ResponseEntityAssembler;
+import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.resources.SetDailyRatesResource;
+import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.resources.UpdateRatePlanResource;
+import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.transform.RoomsCommandAssembler;
+import com.teamcoworkers.hostera.platform.rooms.interfaces.rest.transform.RoomsResourceAssembler;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ContextResponses;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ProblemDetails;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -17,83 +20,59 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
-
-import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
-
 @RestController
-@RequestMapping(value = "/api/v1/rate-plans", produces = APPLICATION_JSON_VALUE)
-@Tag(name = "Rate Plans", description = "Commercial conditions under which a property sells its room types")
+@RequestMapping(value = "/api/v1/rate-plans/{ratePlanId}", produces = MediaType.APPLICATION_JSON_VALUE)
+@Tag(name = "Rate plans")
 public class RatePlansController {
     private final RatePlanCommandService commandService;
     private final RatePlanQueryService queryService;
+    private final ExternalPropertyService externalPropertyService;
 
-    public RatePlansController(RatePlanCommandService commandService, RatePlanQueryService queryService) {
+    public RatePlansController(RatePlanCommandService commandService, RatePlanQueryService queryService,
+                               ExternalPropertyService externalPropertyService) {
         this.commandService = commandService;
         this.queryService = queryService;
+        this.externalPropertyService = externalPropertyService;
     }
 
     @GetMapping
-    @Operation(summary = "List the rate plans", description = "Returns every rate plan, optionally filtered by propertyId, status.")
-    @ApiResponse(responseCode = "200", description = "Rate plans retrieved")
-    public ResponseEntity<List<RatePlanResource>> getAll(
-            @RequestParam(required = false) @Parameter(description = "Property that owns the rate plans", example = "1") Long propertyId,
-            @RequestParam(required = false) @Parameter(description = "Status of the rate plan: active or inactive", example = "active") String status) {
-        var items = queryService.handle(new GetAllRatePlansQuery(propertyId, status)).stream()
-                .map(RatePlanResourceFromEntityAssembler::toResourceFromEntity).toList();
-        return ResponseEntity.ok(items);
-    }
-
-    @GetMapping("/{ratePlanId}")
-    @Operation(summary = "Get a rate plan by id")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Rate plan found"),
-            @ApiResponse(responseCode = "404", description = "Rate plan not found")})
-    public ResponseEntity<RatePlanResource> getById(@PathVariable Long ratePlanId) {
+    @Operation(summary = "Get a rate plan")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Rate plan found"),
+            @ApiResponse(responseCode = "404", description = "RatePlanNotFound")})
+    public ResponseEntity<?> getById(@PathVariable @Parameter(example = "1") Long ratePlanId) {
         return queryService.handle(new GetRatePlanByIdQuery(ratePlanId))
-                .map(RatePlanResourceFromEntityAssembler::toResourceFromEntity)
-                .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .<ResponseEntity<?>>map(ratePlan -> ResponseEntity.ok(toResource(ratePlan)))
+                .orElseGet(() -> ProblemDetails.toResponse(RateError.RATE_PLAN_NOT_FOUND));
     }
 
-    @PostMapping
-    @Operation(summary = "Create a rate plan", description = "The name is unique in the property. A refundable plan needs a cancellation policy. An empty roomTypeIds list means that the plan applies to every room type.")
-    @ApiResponses({
-            @ApiResponse(responseCode = "201", description = "Rate plan created"),
-            @ApiResponse(responseCode = "400", description = "Invalid data"),
-            @ApiResponse(responseCode = "404", description = "A referenced resource does not exist"),
-            @ApiResponse(responseCode = "409", description = "Conflict with an existing rate plan"),
-            @ApiResponse(responseCode = "422", description = "Business rule violation")})
-    public ResponseEntity<?> create(@Valid @RequestBody SaveRatePlanResource resource) {
-        var result = commandService.handle(RatePlanResourceFromEntityAssembler.toCreateCommand(resource));
-        return ResponseEntityAssembler.toResponseEntityFromResult(result, RatePlanResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.CREATED);
+    @PutMapping
+    @Operation(summary = "Update a rate plan", description = "A plan is never deleted: it becomes inactive.")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Rate plan updated"),
+            @ApiResponse(responseCode = "400", description = "InvalidInput or UnknownRoomType"),
+            @ApiResponse(responseCode = "404", description = "RatePlanNotFound"),
+            @ApiResponse(responseCode = "409", description = "DuplicateRatePlanName")})
+    public ResponseEntity<?> update(@PathVariable Long ratePlanId, @Valid @RequestBody UpdateRatePlanResource resource) {
+        return ContextResponses.ok(commandService.handle(RoomsCommandAssembler.toCommand(ratePlanId, resource)), this::toResource);
     }
 
-    @PutMapping("/{ratePlanId}")
-    @Operation(summary = "Update a rate plan", description = "Replaces the data of the rate plan with the same rules as the creation.")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Rate plan updated"),
-            @ApiResponse(responseCode = "400", description = "Invalid data"),
-            @ApiResponse(responseCode = "404", description = "Rate plan not found"),
-            @ApiResponse(responseCode = "409", description = "Conflict with an existing rate plan"),
-            @ApiResponse(responseCode = "422", description = "Business rule violation")})
-    public ResponseEntity<?> update(@PathVariable Long ratePlanId, @Valid @RequestBody SaveRatePlanResource resource) {
-        var result = commandService.handle(RatePlanResourceFromEntityAssembler.toUpdateCommand(ratePlanId, resource));
-        return ResponseEntityAssembler.toResponseEntityFromResult(result, RatePlanResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.OK);
+    @PutMapping("/daily-rates")
+    @Operation(summary = "Set the daily rates of a room type over a range of nights",
+            description = "Prices each night from startDate to endDate, both included, at most 366 nights. Without an amount the "
+                    + "daily rates are removed, so the nights cost the base nightly rate again. Returns the daily rates of the range.")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Daily rates set"),
+            @ApiResponse(responseCode = "400", description = "InvalidInput, InvalidDateRange or UnknownRoomType"),
+            @ApiResponse(responseCode = "404", description = "RatePlanNotFound"),
+            @ApiResponse(responseCode = "409", description = "RoomTypeNotInRatePlan")})
+    public ResponseEntity<?> setDailyRates(@PathVariable Long ratePlanId, @Valid @RequestBody SetDailyRatesResource resource) {
+        return ContextResponses.ok(commandService.handle(RoomsCommandAssembler.toCommand(ratePlanId, resource)),
+                rates -> rates.stream().map(RoomsResourceAssembler::toResource).toList());
     }
 
-    @DeleteMapping("/{ratePlanId}")
-    @Operation(summary = "Delete a rate plan", description = "A rate plan that still has daily rates cannot be deleted.")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Rate plan deleted"),
-            @ApiResponse(responseCode = "404", description = "Rate plan not found"),
-            @ApiResponse(responseCode = "422", description = "Business rule violation")})
-    public ResponseEntity<?> delete(@PathVariable Long ratePlanId) {
-        var result = commandService.handle(new DeleteRatePlanCommand(ratePlanId))
-                .map(_ -> new MessageResource("Rate plan with given id successfully deleted"));
-        return ResponseEntityAssembler.toResponseEntityFromResult(result, message -> message, HttpStatus.OK);
+    private RatePlanResource toResource(RatePlan ratePlan) {
+        return RoomsResourceAssembler.toResource(ratePlan, externalPropertyService.fetchCurrency(ratePlan.getPropertyId()).orElse(""));
     }
 }

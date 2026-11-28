@@ -1,5 +1,6 @@
 package com.teamcoworkers.hostera.platform.rooms.application.internal.eventhandlers;
 
+import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.DailyRate;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.RatePlan;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.Room;
@@ -15,165 +16,201 @@ import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RatePlanRepo
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomRepository;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomTypeRepository;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.StatusPeriodRepository;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
+import java.time.DayOfWeek;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Loads the demonstration room types, rooms, rate plans, daily rates and status periods of the
- * Hostera frontend on an empty database, so the deployed application does not start empty. The
- * rows keep the order of {@code server/data} of the frontend, so their generated identifiers
- * match the ones that the other resources reference. It runs after the organizations seed.
+ * Loads the demonstration room types, rooms, rate plans, daily rates and status periods on an
+ * empty database, so the deployed application does not start empty. The dates are relative to
+ * today in the time zone of the properties, so the calendar always shows a current week. It runs
+ * after the organizations seed.
+ * <p>
+ * The rows of Cartagena 04 and Lima 01 come first and those of Arequipa 01, the property of the
+ * second organization, last; Arequipa 01 is also loaded on a database that already had the first
+ * two properties.
+ * </p>
  */
 @Service
 public class RoomsSeedEventHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(RoomsSeedEventHandler.class);
-    private static final String DAILY_RATES_FILE = "seed/daily-rates.csv";
+    private static final String AREQUIPA = "Arequipa 01";
 
     private final RoomTypeRepository roomTypeRepository;
     private final RoomRepository roomRepository;
     private final RatePlanRepository ratePlanRepository;
     private final DailyRateRepository dailyRateRepository;
     private final StatusPeriodRepository statusPeriodRepository;
+    private final OrganizationsContextFacade organizationsContextFacade;
+    private final PropertyClock propertyClock;
     private final boolean seedEnabled;
+
+    private final Map<String, Long> roomTypeIds = new HashMap<>();
+    private final Map<String, Long> roomIds = new HashMap<>();
+    private final Map<String, Long> ratePlanIds = new HashMap<>();
 
     public RoomsSeedEventHandler(RoomTypeRepository roomTypeRepository, RoomRepository roomRepository,
                                  RatePlanRepository ratePlanRepository, DailyRateRepository dailyRateRepository,
-                                 StatusPeriodRepository statusPeriodRepository,
-                                 @Value("${app.seed.enabled:true}") boolean seedEnabled) {
+                                 StatusPeriodRepository statusPeriodRepository, OrganizationsContextFacade organizationsContextFacade,
+                                 PropertyClock propertyClock, @Value("${app.seed.enabled:true}") boolean seedEnabled) {
         this.roomTypeRepository = roomTypeRepository;
         this.roomRepository = roomRepository;
         this.ratePlanRepository = ratePlanRepository;
         this.dailyRateRepository = dailyRateRepository;
         this.statusPeriodRepository = statusPeriodRepository;
+        this.organizationsContextFacade = organizationsContextFacade;
+        this.propertyClock = propertyClock;
         this.seedEnabled = seedEnabled;
     }
 
     @Order(20)
     @EventListener
     public void on(ApplicationReadyEvent event) {
-        if (!seedEnabled || roomTypeRepository.count() > 0) return;
+        if (!seedEnabled) return;
         try {
-            seedRoomTypes();
-            seedRooms();
-            seedRatePlans();
-            seedStatusPeriods();
-            var dailyRates = seedDailyRates();
-            LOGGER.info("Seeded the rooms context with {} daily rates", dailyRates);
-        } catch (RuntimeException | IOException e) {
-            LOGGER.warn("The rooms seed stopped: {}", e.getMessage());
+            var arequipa = organizationsContextFacade.fetchPropertySummariesByOrganizationId(2L).stream()
+                    .filter(property -> AREQUIPA.equals(property.name())).findFirst().map(property -> property.id());
+            Map<Long, Long> properties = new HashMap<>();
+            if (roomTypeRepository.count() == 0) {
+                properties.put(1L, 1L);
+                properties.put(2L, 2L);
+            }
+            arequipa.filter(id -> roomTypeRepository.findAllByPropertyId(id).isEmpty()).ifPresent(id -> properties.put(3L, id));
+            if (properties.isEmpty()) return;
+            seedRoomTypes(properties);
+            seedRooms(properties);
+            seedRatePlans(properties);
+            var dailyRates = seedDailyRates(properties);
+            seedStatusPeriods(properties);
+            LOGGER.info("Seeded the rooms of {} properties with {} daily rates around {}", properties.size(), dailyRates,
+                    propertyClock.today());
+        } catch (RuntimeException exception) {
+            LOGGER.warn("The rooms seed stopped: {}", exception.getMessage());
         }
     }
 
-    private void seedRoomTypes() {
-        // propertyId, name, capacity, bedConfiguration, baseNightlyRate, status
+    private static String key(long slot, String name) {
+        return slot + "/" + name;
+    }
+
+    private void seedRoomTypes(Map<Long, Long> properties) {
+        // property slot, name, capacity, bed configuration, base nightly rate
         String[][] roomTypes = {
-                {"1", "Standard", "2", "1 queen", "180", "active"},
-                {"1", "Twin", "2", "2 single", "200", "active"},
-                {"1", "Deluxe", "4", "1 king + sofa bed", "290", "active"},
-                {"1", "Suite", "4", "1 king + sofa bed", "420", "active"},
-                {"1", "Family", "5", "2 double + 1 single", "340", "inactive"},
-                {"2", "Standard", "2", "1 queen", "150", "active"},
-                {"2", "Deluxe", "3", "1 king + 1 single", "240", "active"},
+                {"1", "Standard", "2", "1 queen", "180"}, {"1", "Twin", "2", "2 single", "200"},
+                {"1", "Deluxe", "4", "1 king + sofa bed", "290"}, {"1", "Suite", "4", "1 king + sofa bed", "420"},
+                {"1", "Family", "5", "2 double + 1 single", "340"}, {"2", "Standard", "2", "1 queen", "150"},
+                {"2", "Deluxe", "3", "1 king + 1 single", "240"}, {"3", "Standard", "2", "1 queen", "160"},
+                {"3", "Deluxe", "3", "1 king + 1 single", "230"},
         };
-        for (var row : roomTypes)
-            roomTypeRepository.save(new RoomType(Long.valueOf(row[0]), row[1], Integer.valueOf(row[2]), row[3],
-                    new NightlyRate(new BigDecimal(row[4])), ActivationStatus.fromValue(row[5])));
+        for (var row : roomTypes) {
+            var slot = Long.parseLong(row[0]);
+            if (!properties.containsKey(slot)) continue;
+            var roomType = roomTypeRepository.save(new RoomType(properties.get(slot), row[1], Integer.valueOf(row[2]), row[3],
+                    new NightlyRate(new BigDecimal(row[4]))));
+            roomTypeIds.put(key(slot, row[1]), roomType.getId());
+        }
     }
 
-    private void seedRooms() {
-        // propertyId, number, roomTypeId, floor
+    private void seedRooms(Map<Long, Long> properties) {
+        // property slot, number, room type, floor
         String[][] rooms = {
-                {"1", "201", "1", "2"},
-                {"1", "203", "2", "2"},
-                {"1", "210", "1", "2"},
-                {"1", "214", "2", "2"},
-                {"1", "301", "1", "3"},
-                {"1", "305", "3", "3"},
-                {"1", "308", "2", "3"},
-                {"1", "312", "1", "3"},
-                {"1", "402", "1", "4"},
-                {"1", "407", "2", "4"},
-                {"1", "410", "3", "4"},
-                {"1", "412", "1", "4"},
-                {"1", "501", "1", "5"},
-                {"1", "507", "3", "5"},
-                {"1", "509", "5", "5"},
-                {"1", "601", "4", "6"},
-                {"1", "608", "4", "6"},
-                {"2", "101", "6", "1"},
-                {"2", "102", "6", "1"},
-                {"2", "103", "7", "1"},
-                {"2", "201", "6", "2"},
-                {"2", "202", "7", "2"},
+                {"1", "201", "Standard", "2"}, {"1", "203", "Twin", "2"}, {"1", "210", "Standard", "2"}, {"1", "214", "Twin", "2"},
+                {"1", "301", "Standard", "3"}, {"1", "305", "Deluxe", "3"}, {"1", "308", "Twin", "3"}, {"1", "312", "Standard", "3"},
+                {"1", "402", "Standard", "4"}, {"1", "407", "Twin", "4"}, {"1", "410", "Deluxe", "4"}, {"1", "412", "Standard", "4"},
+                {"1", "501", "Standard", "5"}, {"1", "507", "Deluxe", "5"}, {"1", "509", "Family", "5"}, {"1", "601", "Suite", "6"},
+                {"1", "608", "Suite", "6"}, {"2", "101", "Standard", "1"}, {"2", "102", "Standard", "1"}, {"2", "103", "Deluxe", "1"},
+                {"2", "201", "Standard", "2"}, {"2", "202", "Deluxe", "2"}, {"3", "101", "Standard", "1"}, {"3", "102", "Standard", "1"},
+                {"3", "103", "Deluxe", "1"}, {"3", "201", "Standard", "2"}, {"3", "202", "Deluxe", "2"},
         };
-        for (var row : rooms)
-            roomRepository.save(new Room(Long.valueOf(row[0]), row[1], Long.valueOf(row[2]), Integer.valueOf(row[3])));
+        for (var row : rooms) {
+            var slot = Long.parseLong(row[0]);
+            if (!properties.containsKey(slot)) continue;
+            var room = roomRepository.save(new Room(properties.get(slot), row[1], roomTypeIds.get(key(slot, row[2])), Integer.valueOf(row[3])));
+            roomIds.put(key(slot, row[1]), room.getId());
+        }
+        // The Family type keeps its room but no longer takes new ones
+        if (properties.containsKey(1L))
+            roomTypeRepository.findById(roomTypeIds.get(key(1, "Family"))).ifPresent(family -> roomTypeRepository.save(
+                    family.updateInformation(family.getName(), family.getCapacity(), family.getBedConfiguration(),
+                            family.getBaseNightlyRate(), ActivationStatus.INACTIVE)));
     }
 
-    private void seedRatePlans() {
-        // propertyId, name, roomTypeIds (separated by ;), includedServices, refundable, cancellationPolicy, status
+    private void seedRatePlans(Map<Long, Long> properties) {
+        // property slot, name, refundable, cancellation policy, included service, room types (separated by ;), status
         String[][] ratePlans = {
-                {"1", "Flexible", "", "room-only", "true", "Free cancellation until 24 hours before arrival", "active"},
-                {"1", "Breakfast included", "", "breakfast-included", "true", "Free cancellation until 48 hours before arrival", "active"},
-                {"1", "Non-refundable", "", "room-only", "false", "", "active"},
-                {"1", "Honeymoon", "4", "half-board", "true", "Free cancellation until 7 days before arrival", "active"},
-                {"1", "Summer 2026", "1;2;3", "breakfast-included", "true", "Free cancellation until 72 hours before arrival", "inactive"},
-                {"2", "Flexible", "", "room-only", "true", "Free cancellation until 24 hours before arrival", "active"},
+                {"1", "Flexible", "true", "Free cancellation until 24 hours before arrival", "room-only", "", "active"},
+                {"1", "Breakfast included", "true", "Free cancellation until 48 hours before arrival", "breakfast-included", "", "active"},
+                {"1", "Non-refundable", "false", "", "room-only", "", "active"},
+                {"1", "Honeymoon", "true", "Free cancellation until 7 days before arrival", "half-board", "Suite", "active"},
+                {"1", "Summer 2026", "true", "Free cancellation until 72 hours before arrival", "breakfast-included", "Standard;Twin;Deluxe", "inactive"},
+                {"2", "Flexible", "true", "Free cancellation until 24 hours before arrival", "room-only", "", "active"},
+                {"3", "Flexible", "true", "Free cancellation until 24 hours before arrival", "room-only", "", "active"},
+                {"3", "Breakfast included", "true", "Free cancellation until 48 hours before arrival", "breakfast-included", "", "active"},
         };
         for (var row : ratePlans) {
-            List<Long> roomTypeIds = row[2].isEmpty() ? List.of() : Arrays.stream(row[2].split(";")).map(Long::valueOf).toList();
-            ratePlanRepository.save(new RatePlan(Long.valueOf(row[0]), row[1], roomTypeIds, IncludedServices.fromValue(row[3]),
-                    Boolean.valueOf(row[4]), row[5], ActivationStatus.fromValue(row[6])));
+            var slot = Long.parseLong(row[0]);
+            if (!properties.containsKey(slot)) continue;
+            List<Long> roomTypes = row[5].isEmpty() ? List.of()
+                    : Arrays.stream(row[5].split(";")).map(name -> roomTypeIds.get(key(slot, name))).toList();
+            var ratePlan = new RatePlan(properties.get(slot), row[1], Boolean.parseBoolean(row[2]), row[3],
+                    List.of(IncludedServices.fromValue(row[4])), roomTypes);
+            if ("inactive".equals(row[6]))
+                ratePlan.updateConditions(ratePlan.getName(), ratePlan.isRefundable(), ratePlan.getCancellationPolicy(),
+                        ratePlan.getIncludedServices(), ratePlan.getRoomTypeIds(), ActivationStatus.INACTIVE);
+            ratePlanIds.put(key(slot, row[1]), ratePlanRepository.save(ratePlan).getId());
         }
     }
 
-    private void seedStatusPeriods() {
-        // propertyId, roomId, status, startDate, endDate, reason
-        String[][] statusPeriods = {
-                {"1", "12", "blocked", "2026-10-10", "2026-10-11", "Held for a corporate group"},
-                {"1", "14", "out-of-service", "2026-10-11", "2026-10-14", "Bathroom plumbing repair"},
-                {"1", "17", "out-of-service", "2026-10-11", "2026-10-12", "Air conditioning maintenance"},
-                {"1", "4", "needs-cleaning", "2026-10-06", "2026-10-06", "Deep cleaning after checkout"},
-                {"1", "6", "blocked", "2026-10-09", "2026-10-09", "Staff training"},
-                {"1", "15", "out-of-service", "2026-10-01", "2026-10-20", "Renovation"},
-                {"1", "2", "blocked", "2026-10-05", "2026-10-07", "Held for a VIP guest"},
-                {"1", "11", "needs-cleaning", "2026-10-13", "2026-10-13", "Deep cleaning after checkout"},
-                {"2", "19", "blocked", "2026-10-06", "2026-10-07", "Owner use"},
-        };
-        for (var row : statusPeriods)
-            statusPeriodRepository.save(new StatusPeriod(Long.valueOf(row[0]), Long.valueOf(row[1]), OperationalStatus.fromValue(row[2]),
-                    DateRange.of(row[3], row[4]), row[5]));
-    }
-
-    /** Reads propertyId, ratePlanId, roomTypeId, date and amount from the classpath file. */
-    private int seedDailyRates() throws IOException {
+    /** Weekend nights cost more under the flexible plans, five weeks back and ahead. */
+    private int seedDailyRates(Map<Long, Long> properties) {
+        // property slot, room type, weekend rate
+        String[][] weekendRates = {{"1", "Standard", "210"}, {"1", "Twin", "230"}, {"2", "Standard", "170"}, {"3", "Standard", "185"}};
         var count = 0;
-        try (var reader = new BufferedReader(new InputStreamReader(
-                new ClassPathResource(DAILY_RATES_FILE).getInputStream(), StandardCharsets.UTF_8))) {
-            reader.readLine();
-            for (var line = reader.readLine(); line != null; line = reader.readLine()) {
-                if (line.isBlank()) continue;
-                var row = line.trim().split(",");
-                dailyRateRepository.save(new DailyRate(Long.valueOf(row[0]), Long.valueOf(row[1]), Long.valueOf(row[2]),
-                        LocalDate.parse(row[3]), new NightlyRate(new BigDecimal(row[4]))));
+        var today = propertyClock.today();
+        for (var night = today.minusDays(35); !night.isAfter(today.plusDays(35)); night = night.plusDays(1)) {
+            if (night.getDayOfWeek() != DayOfWeek.FRIDAY && night.getDayOfWeek() != DayOfWeek.SATURDAY) continue;
+            for (var row : weekendRates) {
+                var slot = Long.parseLong(row[0]);
+                if (!properties.containsKey(slot)) continue;
+                dailyRateRepository.save(new DailyRate(properties.get(slot), ratePlanIds.get(key(slot, "Flexible")),
+                        roomTypeIds.get(key(slot, row[1])), night, new NightlyRate(new BigDecimal(row[2]))));
                 count++;
             }
         }
         return count;
+    }
+
+    private void seedStatusPeriods(Map<Long, Long> properties) {
+        // property slot, room, status, first day and last day from today, reason
+        String[][] statusPeriods = {
+                {"1", "507", "out-of-service", "0", "2", "Air conditioning maintenance"},
+                {"1", "509", "out-of-service", "-5", "20", "Renovation"},
+                {"1", "210", "needs-cleaning", "0", "0", "Deep cleaning after checkout"},
+                {"1", "608", "needs-cleaning", "0", "0", "Deep cleaning after checkout"},
+                {"1", "308", "blocked", "7", "9", "Held for a corporate group"},
+                {"1", "407", "blocked", "6", "7", "Staff training"},
+                {"2", "201", "blocked", "1", "3", "Owner use"},
+                {"3", "102", "blocked", "8", "9", "Owner use"},
+        };
+        var today = propertyClock.today();
+        for (var row : statusPeriods) {
+            var slot = Long.parseLong(row[0]);
+            if (!properties.containsKey(slot)) continue;
+            statusPeriodRepository.save(new StatusPeriod(properties.get(slot), roomIds.get(key(slot, row[1])),
+                    OperationalStatus.fromValue(row[2]),
+                    new DateRange(today.plusDays(Long.parseLong(row[3])), today.plusDays(Long.parseLong(row[4]))), row[5]));
+        }
     }
 }

@@ -5,12 +5,12 @@ import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RatePlanRepo
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.assemblers.RatePlanPersistenceAssembler;
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.repositories.RatePlanPersistenceRepository;
 import com.teamcoworkers.hostera.platform.shared.infrastructure.events.DomainEventPublisher;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
 
+/** Repository adapter that bridges the RatePlan domain repository with Spring Data JPA. */
 @Repository
 public class RatePlanRepositoryImpl implements RatePlanRepository {
     private final RatePlanPersistenceRepository persistenceRepository;
@@ -21,20 +21,30 @@ public class RatePlanRepositoryImpl implements RatePlanRepository {
         this.domainEventPublisher = domainEventPublisher;
     }
 
-    @Override
-    public Optional<RatePlan> findById(Long id) {
-        return persistenceRepository.findById(id).map(RatePlanPersistenceAssembler::toDomainFromPersistence);
+    private static RatePlan toDomain(com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.entities.RatePlanPersistenceEntity entity) {
+        return RatePlanPersistenceAssembler.toDomainFromPersistence(entity);
     }
 
     @Override
-    public List<RatePlan> findAll() {
-        return persistenceRepository.findAll(Sort.by("id")).stream().map(RatePlanPersistenceAssembler::toDomainFromPersistence).toList();
+    public RatePlan save(RatePlan aggregate) {
+        var saved = persistenceRepository.save(RatePlanPersistenceAssembler.toPersistenceFromDomain(aggregate));
+        domainEventPublisher.publishAndClearEvents(aggregate);
+        return toDomain(saved);
+    }
+
+    @Override
+    public long count() {
+        return persistenceRepository.count();
+    }
+
+    @Override
+    public Optional<RatePlan> findById(Long id) {
+        return persistenceRepository.findById(id).map(RatePlanRepositoryImpl::toDomain);
     }
 
     @Override
     public List<RatePlan> findAllByPropertyId(Long propertyId) {
-        return persistenceRepository.findAllByPropertyIdOrderByIdAsc(propertyId).stream()
-                .map(RatePlanPersistenceAssembler::toDomainFromPersistence).toList();
+        return persistenceRepository.findAllByPropertyIdOrderByIdAsc(propertyId).stream().map(RatePlanRepositoryImpl::toDomain).toList();
     }
 
     @Override
@@ -43,29 +53,14 @@ public class RatePlanRepositoryImpl implements RatePlanRepository {
     }
 
     @Override
-    public boolean existsByPropertyIdAndName(Long propertyId, String name) {
-        return persistenceRepository.existsByPropertyIdAndNameIgnoreCase(propertyId, name);
+    public boolean existsByPropertyIdAndNameAndIdIsNot(Long propertyId, String name, Long excludedRatePlanId) {
+        return excludedRatePlanId == null
+                ? persistenceRepository.existsByPropertyIdAndNameIgnoreCase(propertyId, name)
+                : persistenceRepository.existsByPropertyIdAndNameIgnoreCaseAndIdIsNot(propertyId, name, excludedRatePlanId);
     }
 
     @Override
-    public boolean existsByPropertyIdAndNameAndIdIsNot(Long propertyId, String name, Long id) {
-        return persistenceRepository.existsByPropertyIdAndNameIgnoreCaseAndIdIsNot(propertyId, name, id);
-    }
-
-    @Override
-    public RatePlan save(RatePlan ratePlan) {
-        var saved = persistenceRepository.save(RatePlanPersistenceAssembler.toPersistenceFromDomain(ratePlan));
-        domainEventPublisher.publishAndClearEvents(ratePlan);
-        return RatePlanPersistenceAssembler.toDomainFromPersistence(saved);
-    }
-
-    @Override
-    public void deleteById(Long id) {
-        persistenceRepository.deleteById(id);
-    }
-
-    @Override
-    public long count() {
-        return persistenceRepository.count();
+    public boolean existsByRoomTypeId(Long roomTypeId) {
+        return persistenceRepository.existsByListedRoomTypeId(roomTypeId);
     }
 }

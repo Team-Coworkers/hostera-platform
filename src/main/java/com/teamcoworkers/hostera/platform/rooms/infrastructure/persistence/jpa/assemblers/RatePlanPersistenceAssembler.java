@@ -6,16 +6,22 @@ import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.Includ
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.entities.RatePlanPersistenceEntity;
 
 import java.util.ArrayList;
+import java.util.List;
 
+/** Maps rate plans between the domain and the JPA persistence model. */
 public final class RatePlanPersistenceAssembler {
     private RatePlanPersistenceAssembler() {
     }
 
     public static RatePlan toDomainFromPersistence(RatePlanPersistenceEntity entity) {
-        if (entity == null) return null;
+        var services = entity.getServices() == null || entity.getServices().isEmpty()
+                ? List.of(IncludedServices.fromValue(entity.getLegacyIncludedService()))
+                : entity.getServices().stream().map(IncludedServices::fromValue).toList();
+        var policy = entity.getCancellationPolicy() == null || entity.getCancellationPolicy().isBlank()
+                ? null : entity.getCancellationPolicy();
         return RatePlan.reconstitute(entity.getId(), entity.getPropertyId(), entity.getName(),
-                new ArrayList<>(entity.getRoomTypeIds()), IncludedServices.fromValue(entity.getIncludedServices()),
-                entity.isRefundable(), entity.getCancellationPolicy(), ActivationStatus.fromValue(entity.getStatus()));
+                entity.isRefundable() && policy != null, policy, services, new ArrayList<>(entity.getRoomTypeIds()),
+                ActivationStatus.fromValue(entity.getStatus()));
     }
 
     public static RatePlanPersistenceEntity toPersistenceFromDomain(RatePlan ratePlan) {
@@ -24,9 +30,10 @@ public final class RatePlanPersistenceAssembler {
         entity.setPropertyId(ratePlan.getPropertyId());
         entity.setName(ratePlan.getName());
         entity.setRoomTypeIds(new ArrayList<>(ratePlan.getRoomTypeIds()));
-        entity.setIncludedServices(ratePlan.getIncludedServices().value());
+        entity.setServices(new ArrayList<>(ratePlan.getIncludedServices().stream().map(IncludedServices::value).toList()));
+        entity.setLegacyIncludedService(ratePlan.getIncludedServices().getFirst().value());
         entity.setRefundable(ratePlan.isRefundable());
-        entity.setCancellationPolicy(ratePlan.getCancellationPolicy());
+        entity.setCancellationPolicy(ratePlan.getCancellationPolicy() == null ? "" : ratePlan.getCancellationPolicy());
         entity.setStatus(ratePlan.getStatus().value());
         return entity;
     }

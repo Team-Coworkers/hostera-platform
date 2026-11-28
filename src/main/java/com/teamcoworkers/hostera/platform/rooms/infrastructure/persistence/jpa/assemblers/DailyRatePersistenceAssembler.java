@@ -4,12 +4,12 @@ import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.DailyRat
 import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.NightlyRate;
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.entities.DailyRatePersistenceEntity;
 
+/** Maps daily rates between the domain and the JPA persistence model. */
 public final class DailyRatePersistenceAssembler {
     private DailyRatePersistenceAssembler() {
     }
 
     public static DailyRate toDomainFromPersistence(DailyRatePersistenceEntity entity) {
-        if (entity == null) return null;
         return DailyRate.reconstitute(entity.getId(), entity.getPropertyId(), entity.getRatePlanId(), entity.getRoomTypeId(),
                 entity.getRateDate(), new NightlyRate(entity.getAmount()));
     }
