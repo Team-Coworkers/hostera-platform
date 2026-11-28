@@ -22,6 +22,8 @@ import org.springframework.stereotype.Service;
 public class OrganizationsSeedEventHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(OrganizationsSeedEventHandler.class);
 
+    private static final long SECOND_ORGANIZATION_ID = 2L;
+
     private final PropertyRepository propertyRepository;
     private final StaffMemberRepository staffMemberRepository;
     private final boolean seedEnabled;
@@ -37,7 +39,11 @@ public class OrganizationsSeedEventHandler {
     @Order(10)
     @EventListener
     public void on(ApplicationReadyEvent event) {
-        if (!seedEnabled || propertyRepository.count() > 0) return;
+        if (!seedEnabled) return;
+        if (propertyRepository.count() > 0) {
+            seedSecondOrganization();
+            return;
+        }
         var pen = new CurrencyCode("PEN");
         propertyRepository.save(new Property(1L, "Cartagena 04", "Cartagena", pen));
         propertyRepository.save(new Property(1L, "Lima 01", "Lima", pen));
@@ -53,5 +59,24 @@ public class OrganizationsSeedEventHandler {
         };
         for (var row : staff) staffMemberRepository.save(new StaffMember(Long.valueOf(row[0]), row[1], row[2]));
         LOGGER.info("Seeded {} properties and {} staff members", 2, staff.length);
+        seedSecondOrganization();
+    }
+
+    /**
+     * Loads the property of the second demonstration organization, which shows that the users of an
+     * organization only reach their own properties. It is added once, also to a database that already
+     * had the first properties.
+     */
+    private void seedSecondOrganization() {
+        if (propertyRepository.existsByOrganizationIdAndName(SECOND_ORGANIZATION_ID, "Arequipa 01")) return;
+        var property = propertyRepository.save(new Property(SECOND_ORGANIZATION_ID, "Arequipa 01", "Arequipa", new CurrencyCode("PEN")));
+        String[][] staff = {
+                {"Silvia Cárdenas", "Operations manager"},
+                {"Raúl Mamani", "Front desk agent"},
+                {"Teresa Apaza", "Housekeeping attendant"},
+        };
+        for (var row : staff) staffMemberRepository.save(new StaffMember(property.getId(), row[0], row[1]));
+        LOGGER.info("Seeded the property {} of organization {} with {} staff members", property.getName(),
+                SECOND_ORGANIZATION_ID, staff.length);
     }
 }

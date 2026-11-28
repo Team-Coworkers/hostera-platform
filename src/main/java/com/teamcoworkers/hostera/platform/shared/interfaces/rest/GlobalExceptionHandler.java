@@ -31,6 +31,11 @@ import java.util.Map;
 public class GlobalExceptionHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    @ExceptionHandler(ContextErrorException.class)
+    public ResponseEntity<ProblemDetail> handleContextError(ContextErrorException exception) {
+        return ProblemDetails.toResponse(exception.error());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ProblemDetail> handleMethodArgumentNotValid(MethodArgumentNotValidException exception) {
         Map<String, List<String>> errors = new LinkedHashMap<>();

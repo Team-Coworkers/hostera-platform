@@ -1,11 +1,12 @@
 package com.teamcoworkers.hostera.platform.iam.interfaces.rest;
 
-import com.teamcoworkers.hostera.platform.iam.application.commandservices.UserCommandService;
-import com.teamcoworkers.hostera.platform.iam.domain.model.aggregates.User;
 import com.teamcoworkers.hostera.platform.iam.application.commands.SignInCommand;
+import com.teamcoworkers.hostera.platform.iam.application.commandservices.UserCommandService;
+import com.teamcoworkers.hostera.platform.iam.application.errors.IamError;
+import com.teamcoworkers.hostera.platform.iam.domain.model.aggregates.User;
+import com.teamcoworkers.hostera.platform.iam.domain.model.valueobjects.UserRole;
 import com.teamcoworkers.hostera.platform.iam.interfaces.rest.resources.AuthenticatedUserResource;
 import com.teamcoworkers.hostera.platform.iam.interfaces.rest.resources.SignInResource;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,58 +16,49 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
-import org.springframework.http.ResponseEntity;
+
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class TokensControllerTest {
-
     @Mock
     private UserCommandService userCommandService;
 
+    private AuthenticationController authenticationController;
     private TokensController tokensController;
 
     @BeforeEach
     void setUp() {
+        authenticationController = new AuthenticationController(userCommandService);
         tokensController = new TokensController(userCommandService);
     }
 
     @Test
-    void generateTokenReturnsOkWhenCredentialsValid() {
-        var user = User.reconstitute(1L, "john_doe", "hashedPassword", java.util.Set.of());
-        var token = "jwt.token.value";
-        when(userCommandService.handle(any(SignInCommand.class)))
-                .thenReturn(Result.success(new ImmutablePair<>(user, token)));
+    void signInReturnsTheProfileAndTheToken() {
+        var user = User.reconstitute(1L, "demo.hostera", "hashed", "Lucía Martín", UserRole.OPERATIONS_MANAGER, 1L, Set.of());
+        when(userCommandService.handle(any(SignInCommand.class))).thenReturn(Result.success(ImmutablePair.of(user, "jwt")));
 
-        var resource = new SignInResource("john_doe", "password123");
-        ResponseEntity<?> response = tokensController.generateToken(resource);
+        var response = authenticationController.signIn(new SignInResource("demo.hostera", "HosteraDemo2026"));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertNotNull(response.getBody());
-        var authUser = (AuthenticatedUserResource) response.getBody();
-        assertEquals(1L, authUser.id());
-        assertEquals("john_doe", authUser.username());
-        assertEquals("jwt.token.value", authUser.token());
-        verify(userCommandService).handle(any(SignInCommand.class));
+        var body = (AuthenticatedUserResource) response.getBody();
+        assertEquals("Lucía Martín", body.fullName());
+        assertEquals("OperationsManager", body.role());
+        assertEquals(1L, body.organizationId());
+        assertEquals("jwt", body.token());
     }
 
     @Test
-    void generateTokenReturnsErrorWhenCredentialsInvalid() {
-        when(userCommandService.handle(any(SignInCommand.class)))
-                .thenReturn(Result.failure(ApplicationError.notFound("USER_NOT_FOUND", "User not found")));
+    void wrongCredentialsAnswerInvalidCredentials() {
+        when(userCommandService.handle(any(SignInCommand.class))).thenReturn(Result.failure(IamError.INVALID_CREDENTIALS));
 
-        var resource = new SignInResource("invalid_user", "wrong_pass");
-        ResponseEntity<?> response = tokensController.generateToken(resource);
+        var response = tokensController.generateToken(new SignInResource("demo.hostera", "wrong"));
 
         assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
-        assertNotNull(response.getBody());
-        var problem = (ProblemDetail) response.getBody();
-        assertEquals(401, problem.getStatus());
-        verify(userCommandService).handle(any(SignInCommand.class));
+        assertEquals("InvalidCredentials", ((ProblemDetail) response.getBody()).getTitle());
     }
 }

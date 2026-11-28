@@ -1,24 +1,13 @@
 package com.teamcoworkers.hostera.platform.iam.interfaces.rest.resources;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import java.util.List;
 
-/**
- * Resource representing an IAM user returned by the REST API.
- */
-@Schema(
-    name = "UserResponse",
-    description = "User information response",
-    example = "{\"id\": 1, \"username\": \"maria.quispe@hostera.pe\", \"roles\": [\"ROLE_USER\", \"ROLE_INSTRUCTOR\"]}"
-)
+/** A user of the organization of the signed-in user. */
+@Schema(name = "UserResponse", description = "User of the organization")
 public record UserResource(
-    @Schema(description = "User unique identifier", example = "1")
-    Long id,
-
-    @Schema(description = "User username", example = "maria.quispe@hostera.pe")
-    String username,
-
-    @Schema(description = "User assigned roles", example = "[\"ROLE_USER\"]")
-    List<String> roles
-) {
+        @Schema(example = "1") Long id,
+        @Schema(example = "demo.hostera") String username,
+        @Schema(example = "1") Long organizationId,
+        @Schema(example = "Lucía Martín") String fullName,
+        @Schema(example = "OperationsManager", allowableValues = {"OperationsManager", "Operator"}) String role) {
 }

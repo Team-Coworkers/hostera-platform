@@ -20,6 +20,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import com.teamcoworkers.hostera.platform.organizations.application.errors.OrganizationsError;
+import com.teamcoworkers.hostera.platform.shared.infrastructure.authorization.PropertyAccessPolicy;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ProblemDetails;
 import java.util.List;
 
 import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
@@ -31,17 +34,28 @@ public class PropertiesController {
     private final PropertyCommandService commandService;
     private final PropertyQueryService queryService;
 
-    public PropertiesController(PropertyCommandService commandService, PropertyQueryService queryService) {
+    private final PropertyAccessPolicy propertyAccessPolicy;
+
+    public PropertiesController(PropertyCommandService commandService, PropertyQueryService queryService,
+                                PropertyAccessPolicy propertyAccessPolicy) {
         this.commandService = commandService;
         this.queryService = queryService;
+        this.propertyAccessPolicy = propertyAccessPolicy;
+    }
+
+    /** A signed-in user only works with the properties of its own organization. */
+    private SavePropertyResource scoped(SavePropertyResource resource) {
+        return propertyAccessPolicy.currentOrganizationId()
+                .map(organizationId -> new SavePropertyResource(organizationId, resource.name(), resource.city(), resource.currency()))
+                .orElse(resource);
     }
 
     @GetMapping
-    @Operation(summary = "List the properties", description = "Returns every property, optionally filtered by organizationId.")
+    @Operation(summary = "List the properties", description = "Returns the properties of the organization of the signed-in user. Without security, the organizationId filter applies.")
     @ApiResponse(responseCode = "200", description = "Properties retrieved")
     public ResponseEntity<List<PropertyResource>> getAll(
             @RequestParam(required = false) @Parameter(description = "Organization that owns the properties", example = "1") Long organizationId) {
-        var items = queryService.handle(new GetAllPropertiesQuery(organizationId)).stream()
+        var items = queryService.handle(new GetAllPropertiesQuery(propertyAccessPolicy.currentOrganizationId().orElse(organizationId))).stream()
                 .map(PropertyResourceFromEntityAssembler::toResourceFromEntity).toList();
         return ResponseEntity.ok(items);
     }
@@ -51,11 +65,12 @@ public class PropertiesController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Property found"),
             @ApiResponse(responseCode = "404", description = "Property not found")})
-    public ResponseEntity<PropertyResource> getById(@PathVariable Long propertyId) {
+    public ResponseEntity<?> getById(@PathVariable Long propertyId) {
         return queryService.handle(new GetPropertyByIdQuery(propertyId))
                 .map(PropertyResourceFromEntityAssembler::toResourceFromEntity)
                 .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .<ResponseEntity<?>>map(resource -> resource)
+                .orElseGet(() -> ProblemDetails.toResponse(OrganizationsError.PROPERTY_NOT_FOUND));
     }
 
     @PostMapping
@@ -65,7 +80,7 @@ public class PropertiesController {
             @ApiResponse(responseCode = "400", description = "Invalid data"),
             @ApiResponse(responseCode = "409", description = "Conflict with an existing property")})
     public ResponseEntity<?> create(@Valid @RequestBody SavePropertyResource resource) {
-        var result = commandService.handle(PropertyResourceFromEntityAssembler.toCreateCommand(resource));
+        var result = commandService.handle(PropertyResourceFromEntityAssembler.toCreateCommand(scoped(resource)));
         return ResponseEntityAssembler.toResponseEntityFromResult(result, PropertyResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.CREATED);
     }
 
@@ -76,7 +91,7 @@ public class PropertiesController {
             @ApiResponse(responseCode = "400", description = "Invalid data"),
             @ApiResponse(responseCode = "404", description = "Property not found")})
     public ResponseEntity<?> update(@PathVariable Long propertyId, @Valid @RequestBody SavePropertyResource resource) {
-        var result = commandService.handle(PropertyResourceFromEntityAssembler.toUpdateCommand(propertyId, resource));
+        var result = commandService.handle(PropertyResourceFromEntityAssembler.toUpdateCommand(propertyId, scoped(resource)));
         return ResponseEntityAssembler.toResponseEntityFromResult(result, PropertyResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.OK);
     }
 
