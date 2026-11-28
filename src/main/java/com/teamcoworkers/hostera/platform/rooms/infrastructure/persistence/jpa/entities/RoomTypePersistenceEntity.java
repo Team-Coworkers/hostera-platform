@@ -10,6 +10,7 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 
+/** JPA persistence model of room types. */
 @Entity
 @Table(name = "room_types")
 @Getter
@@ -19,13 +20,13 @@ public class RoomTypePersistenceEntity extends AuditableAbstractPersistenceEntit
     @Column(nullable = false)
     private Long propertyId;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 80)
     private String name;
 
     @Column(nullable = false)
     private Integer capacity;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 80)
     private String bedConfiguration;
 
     @Column(nullable = false, precision = 12, scale = 2)

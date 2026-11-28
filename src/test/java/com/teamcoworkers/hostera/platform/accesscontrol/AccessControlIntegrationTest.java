@@ -10,8 +10,11 @@ import com.teamcoworkers.hostera.platform.accesscontrol.domain.repositories.Cred
 import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.BookingStatus;
 import com.teamcoworkers.hostera.platform.bookings.domain.model.aggregates.Booking;
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.BookingRepository;
-import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.RoomStatus;
-import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomRepository;
+import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.StatusPeriod;
+import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.DateRange;
+import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.OperationalStatus;
+import com.teamcoworkers.hostera.platform.rooms.domain.repositories.StatusPeriodRepository;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.junit.jupiter.api.Test;
@@ -41,7 +44,10 @@ class AccessControlIntegrationTest {
     private BookingRepository bookingRepository;
 
     @Autowired
-    private RoomRepository roomRepository;
+    private StatusPeriodRepository statusPeriodRepository;
+
+    @Autowired
+    private PropertyClock propertyClock;
 
     @Autowired
     private CredentialCommandService credentialCommandService;
@@ -53,8 +59,9 @@ class AccessControlIntegrationTest {
         bookingRepository.save(booking);
     }
 
-    private RoomStatus roomStatus(Long roomId) {
-        return roomRepository.findById(roomId).orElseThrow().getStatus();
+    private java.util.List<OperationalStatus> statusesToday(Long roomId) {
+        var today = propertyClock.today();
+        return statusPeriodRepository.findAllByRoomIdAndPeriod(roomId, today, today).stream().map(StatusPeriod::getStatus).toList();
     }
 
     @Test
@@ -74,7 +81,7 @@ class AccessControlIntegrationTest {
 
         changeStatus(booking, BookingStatus.CHECKED_OUT);
 
-        assertThat(roomStatus(6L)).isEqualTo(RoomStatus.NEEDS_CLEANING);
+        assertThat(statusesToday(6L)).containsExactly(OperationalStatus.NEEDS_CLEANING);
 
         var keyCards = credentialRepository.findAllByBookingId(3L);
         assertThat(keyCards).hasSize(2).allSatisfy(credential -> {
@@ -85,20 +92,12 @@ class AccessControlIntegrationTest {
     }
 
     @Test
-    void checkingInABookingOccupiesItsRoom() {
-        var booking = bookingRepository.findById(1L).orElseThrow();
-        assertThat(booking.getStatus()).isEqualTo(BookingStatus.CONFIRMED);
-
-        changeStatus(booking, BookingStatus.CHECKED_IN);
-
-        assertThat(roomStatus(booking.getRoomId())).isEqualTo(RoomStatus.OCCUPIED);
-    }
-
-    @Test
     void refusesAKeyCardForABlockedRoom() {
         var booking = bookingRepository.findById(8L).orElseThrow();
         assertThat(booking.getStatus()).isEqualTo(BookingStatus.CHECKED_IN);
-        roomRepository.save(roomRepository.findById(booking.getRoomId()).orElseThrow().changeStatus(RoomStatus.BLOCKED));
+        var today = propertyClock.today();
+        statusPeriodRepository.save(new StatusPeriod(booking.getPropertyId(), booking.getRoomId(), OperationalStatus.BLOCKED,
+                new DateRange(today, today), "Pipe leak"));
 
         var result = credentialCommandService.handle(new CreateCredentialCommand(new CredentialData(booking.getPropertyId(), "9C11",
                 "guest-key-card", booking.getGuest().name(), null, 8L, booking.getCode(), booking.getRoomId(), null,

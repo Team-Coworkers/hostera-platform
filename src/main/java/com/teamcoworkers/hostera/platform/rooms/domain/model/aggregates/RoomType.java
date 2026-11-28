@@ -6,13 +6,9 @@ import com.teamcoworkers.hostera.platform.shared.domain.model.aggregates.Abstrac
 import lombok.Getter;
 
 /**
- * Room type aggregate root: a category of rooms of one property (for example, Standard or Suite)
- * that shares capacity, bed configuration and base nightly rate.
- * <p>
- * Invariants: it belongs to a property, its name and bed configuration are not blank, its
- * capacity is between 1 and {@value #MAX_CAPACITY} guests and its base nightly rate is greater
- * than zero.
- * </p>
+ * Room type aggregate root: the kind of room a property sells, with its capacity, beds and the base
+ * nightly rate that applies on nights without a daily rate. An inactive type keeps its rooms but
+ * takes no new ones.
  */
 @Getter
 public class RoomType extends AbstractDomainAggregateRoot<RoomType> {
@@ -26,22 +22,23 @@ public class RoomType extends AbstractDomainAggregateRoot<RoomType> {
     private NightlyRate baseNightlyRate;
     private ActivationStatus status;
 
-    public RoomType(Long propertyId, String name, Integer capacity, String bedConfiguration,
-                    NightlyRate baseNightlyRate, ActivationStatus status) {
-        updateInformation(propertyId, name, capacity, bedConfiguration, baseNightlyRate, status);
+    public RoomType(Long propertyId, String name, Integer capacity, String bedConfiguration, NightlyRate baseNightlyRate) {
+        if (propertyId == null || propertyId <= 0)
+            throw new IllegalArgumentException("Property id must be a positive number");
+        this.propertyId = propertyId;
+        updateInformation(name, capacity, bedConfiguration, baseNightlyRate, ActivationStatus.ACTIVE);
     }
 
     public static RoomType reconstitute(Long id, Long propertyId, String name, Integer capacity, String bedConfiguration,
                                         NightlyRate baseNightlyRate, ActivationStatus status) {
-        var roomType = new RoomType(propertyId, name, capacity, bedConfiguration, baseNightlyRate, status);
+        var roomType = new RoomType(propertyId, name, capacity, bedConfiguration, baseNightlyRate);
         roomType.id = id;
+        roomType.status = status == null ? ActivationStatus.ACTIVE : status;
         return roomType;
     }
 
-    public RoomType updateInformation(Long propertyId, String name, Integer capacity, String bedConfiguration,
-                                      NightlyRate baseNightlyRate, ActivationStatus status) {
-        if (propertyId == null || propertyId <= 0)
-            throw new IllegalArgumentException("Property id must be a positive number");
+    public RoomType updateInformation(String name, Integer capacity, String bedConfiguration, NightlyRate baseNightlyRate,
+                                      ActivationStatus status) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("Room type name is required");
         if (capacity == null || capacity < 1 || capacity > MAX_CAPACITY)
             throw new IllegalArgumentException("Capacity must be between 1 and %d guests".formatted(MAX_CAPACITY));
@@ -49,7 +46,6 @@ public class RoomType extends AbstractDomainAggregateRoot<RoomType> {
             throw new IllegalArgumentException("Bed configuration is required");
         if (baseNightlyRate == null) throw new IllegalArgumentException("Base nightly rate is required");
         if (status == null) throw new IllegalArgumentException("Room type status is required");
-        this.propertyId = propertyId;
         this.name = name.trim();
         this.capacity = capacity;
         this.bedConfiguration = bedConfiguration.trim();

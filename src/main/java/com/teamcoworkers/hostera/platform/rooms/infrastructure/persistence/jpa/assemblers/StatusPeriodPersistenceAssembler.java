@@ -5,12 +5,12 @@ import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.DateRa
 import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.OperationalStatus;
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.entities.StatusPeriodPersistenceEntity;
 
+/** Maps status periods between the domain and the JPA persistence model. */
 public final class StatusPeriodPersistenceAssembler {
     private StatusPeriodPersistenceAssembler() {
     }
 
     public static StatusPeriod toDomainFromPersistence(StatusPeriodPersistenceEntity entity) {
-        if (entity == null) return null;
         return StatusPeriod.reconstitute(entity.getId(), entity.getPropertyId(), entity.getRoomId(),
                 OperationalStatus.fromValue(entity.getStatus()), new DateRange(entity.getStartDate(), entity.getEndDate()),
                 entity.getReason());
@@ -22,8 +22,8 @@ public final class StatusPeriodPersistenceAssembler {
         entity.setPropertyId(statusPeriod.getPropertyId());
         entity.setRoomId(statusPeriod.getRoomId());
         entity.setStatus(statusPeriod.getStatus().value());
-        entity.setStartDate(statusPeriod.getPeriod().startDate());
-        entity.setEndDate(statusPeriod.getPeriod().endDate());
+        entity.setStartDate(statusPeriod.getStartDate());
+        entity.setEndDate(statusPeriod.getEndDate());
         entity.setReason(statusPeriod.getReason());
         return entity;
     }

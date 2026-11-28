@@ -4,20 +4,14 @@ import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.DailyRat
 
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Optional;
 
-/**
- * Domain repository of {@link DailyRate} aggregates.
- */
+/** Domain repository of {@link DailyRate} aggregates. */
 public interface DailyRateRepository {
-    Optional<DailyRate> findById(Long id);
-    List<DailyRate> findAll();
-    List<DailyRate> findAllByPropertyId(Long propertyId);
-    boolean existsById(Long id);
-    boolean existsByRatePlanIdAndRoomTypeIdAndDate(Long ratePlanId, Long roomTypeId, LocalDate date);
-    boolean existsByRatePlanIdAndRoomTypeIdAndDateAndIdIsNot(Long ratePlanId, Long roomTypeId, LocalDate date, Long id);
-    boolean existsByRatePlanId(Long ratePlanId);
+    /** @return the daily rates of the property, limited to the nights from the start to the end date when they are given */
+    List<DailyRate> findAllByPropertyIdAndPeriod(Long propertyId, LocalDate startDate, LocalDate endDate);
+    List<DailyRate> findAllByRatePlanIdAndRoomTypeIdAndPeriod(Long ratePlanId, Long roomTypeId, LocalDate startDate, LocalDate endDate);
+    List<DailyRate> findAllByRoomTypeId(Long roomTypeId);
     DailyRate save(DailyRate dailyRate);
-    void deleteById(Long id);
+    void delete(DailyRate dailyRate);
     long count();
 }
