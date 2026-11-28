@@ -1,26 +1,28 @@
 package com.teamcoworkers.hostera.platform.iam.interfaces.rest;
 
 import com.teamcoworkers.hostera.platform.iam.application.commandservices.UserCommandService;
-import com.teamcoworkers.hostera.platform.iam.application.queryservices.UserQueryService;
+import com.teamcoworkers.hostera.platform.iam.application.errors.IamError;
+import com.teamcoworkers.hostera.platform.iam.application.queries.GetAllUsersByOrganizationIdQuery;
 import com.teamcoworkers.hostera.platform.iam.application.queries.GetAllUsersQuery;
 import com.teamcoworkers.hostera.platform.iam.application.queries.GetUserByIdQuery;
+import com.teamcoworkers.hostera.platform.iam.application.queryservices.UserQueryService;
+import com.teamcoworkers.hostera.platform.iam.interfaces.acl.AuthenticatedUserAccessor;
 import com.teamcoworkers.hostera.platform.iam.interfaces.rest.resources.SignUpResource;
 import com.teamcoworkers.hostera.platform.iam.interfaces.rest.resources.UserResource;
 import com.teamcoworkers.hostera.platform.iam.interfaces.rest.transform.SignUpCommandFromResourceAssembler;
 import com.teamcoworkers.hostera.platform.iam.interfaces.rest.transform.UserResourceFromEntityAssembler;
-import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ResponseEntityAssembler;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ContextResponses;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ProblemDetails;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.media.Content;
-import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,129 +31,58 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Objects;
 
-/**
- * REST controller that exposes IAM user resources.
- */
+/** Users of the organization of the signed-in user. */
 @RestController
 @RequestMapping(value = "/api/v1/users", produces = MediaType.APPLICATION_JSON_VALUE)
-@Tag(name = "Users", description = "User management endpoints")
+@Tag(name = "Users", description = "Users of the organization")
 public class UsersController {
     private final UserQueryService userQueryService;
     private final UserCommandService userCommandService;
+    private final AuthenticatedUserAccessor authenticatedUserAccessor;
 
-    public UsersController(UserQueryService userQueryService, UserCommandService userCommandService) {
+    public UsersController(UserQueryService userQueryService, UserCommandService userCommandService,
+                           AuthenticatedUserAccessor authenticatedUserAccessor) {
         this.userQueryService = userQueryService;
         this.userCommandService = userCommandService;
+        this.authenticatedUserAccessor = authenticatedUserAccessor;
     }
 
-    /**
-     * Handles user creation (sign-up) request.
-     *
-     * @param signUpResource the sign-up request body with username, password, and roles.
-     * @return the created user resource with assigned roles.
-     */
+    /** Former sign-up endpoint, kept for the clients of the first releases. */
     @PostMapping
-    @Operation(
-        summary = "Create user (Sign-up)",
-        description = "Public registration assigns ROLE_USER only. Client-supplied roles are rejected."
-    )
-    @ApiResponses(value = {
-            @ApiResponse(
-                responseCode = "201",
-                description = "User created successfully",
-                content = @Content(
-                    mediaType = "application/json",
-                    schema = @Schema(implementation = UserResource.class)
-                )
-            ),
-            @ApiResponse(
-                responseCode = "400",
-                description = "Invalid input data or username already exists",
-                content = @Content(mediaType = "application/json")
-            ),
-            @ApiResponse(
-                responseCode = "409",
-                description = "Conflict - username already taken",
-                content = @Content(mediaType = "application/json")
-            )
-    })
+    @Operation(summary = "Sign up (deprecated)", description = "Same as POST /api/v1/authentication/sign-up.", deprecated = true)
     public ResponseEntity<?> createUser(@Valid @RequestBody SignUpResource signUpResource) {
-        var signUpCommand = SignUpCommandFromResourceAssembler.toCommandFromResource(signUpResource);
-        var result = userCommandService.handle(signUpCommand);
-        return ResponseEntityAssembler.toResponseEntityFromResult(
-                result,
-                UserResourceFromEntityAssembler::toResourceFromEntity,
-                HttpStatus.CREATED
-        );
+        return ContextResponses.fromResult(userCommandService.handle(SignUpCommandFromResourceAssembler.toCommandFromResource(signUpResource)),
+                UserResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.CREATED);
     }
 
-    /**
-     * Retrieves all users.
-     *
-     * @return list of user resources
-     * @see UserResource
-     */
     @GetMapping
-    @Operation(
-        summary = "Get all users",
-        description = "Retrieves a list of all users in the system with their roles.",
-        security = @SecurityRequirement(name = "bearerAuth")
-    )
-    @ApiResponses(value = {
-            @ApiResponse(
-                responseCode = "200",
-                description = "Users retrieved successfully",
-                content = @Content(schema = @Schema(implementation = UserResource.class))
-            ),
-            @ApiResponse(responseCode = "401", description = "Unauthorized - JWT token required or invalid"),
-            @ApiResponse(responseCode = "403", description = "Forbidden - Insufficient permissions")
-    })
+    @Operation(summary = "List the users", description = "Users of the organization of the signed-in user, ordered by id.",
+            security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Users retrieved"),
+            @ApiResponse(responseCode = "401", description = "AuthenticationRequired")})
     public ResponseEntity<List<UserResource>> getAllUsers() {
-        var getAllUsersQuery = new GetAllUsersQuery();
-        var users = userQueryService.handle(getAllUsersQuery);
-        var userResources = users.stream().map(UserResourceFromEntityAssembler::toResourceFromEntity).toList();
-        return ResponseEntity.ok(userResources);
+        var user = authenticatedUserAccessor.authenticatedUser();
+        var users = user.isPresent()
+                ? userQueryService.handle(new GetAllUsersByOrganizationIdQuery(user.get().organizationId()))
+                : userQueryService.handle(new GetAllUsersQuery());
+        return ResponseEntity.ok(users.stream().map(UserResourceFromEntityAssembler::toResourceFromEntity).toList());
     }
 
-    /**
-     * Retrieves a user by identifier.
-     *
-     * @param userId user identifier
-     * @return user resource when found
-     * @see UserResource
-     */
-    @GetMapping(value = "/{userId}")
-    @Operation(
-        summary = "Get user by ID",
-        description = "Retrieves a specific user's information by unique identifier.",
-        security = @SecurityRequirement(name = "bearerAuth")
-    )
-    @ApiResponses(value = {
-            @ApiResponse(
-                responseCode = "200",
-                description = "User retrieved successfully",
-                content = @Content(schema = @Schema(implementation = UserResource.class))
-            ),
-            @ApiResponse(responseCode = "401", description = "Unauthorized - JWT token required or invalid"),
-            @ApiResponse(responseCode = "403", description = "Forbidden - Insufficient permissions"),
-            @ApiResponse(responseCode = "404", description = "User not found")
-    })
-    public ResponseEntity<UserResource> getUserById(
-            @PathVariable
-            @Parameter(
-                description = "Unique user identifier",
-                example = "1",
-                required = true
-            )
-            Long userId
-    ) {
-        var getUserByIdQuery = new GetUserByIdQuery(userId);
-        var user = userQueryService.handle(getUserByIdQuery);
-        if (user.isEmpty()) {
-            return ResponseEntity.notFound().build();
-        }
-        var userResource = UserResourceFromEntityAssembler.toResourceFromEntity(user.get());
-        return ResponseEntity.ok(userResource);
+    @GetMapping("/{userId}")
+    @Operation(summary = "Get a user by id", description = "A user of another organization is reported as missing.",
+            security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "User found"),
+            @ApiResponse(responseCode = "401", description = "AuthenticationRequired"),
+            @ApiResponse(responseCode = "404", description = "UserNotFound")})
+    public ResponseEntity<?> getUserById(@PathVariable @Parameter(example = "1") Long userId) {
+        var signedIn = authenticatedUserAccessor.authenticatedUser();
+        return userQueryService.handle(new GetUserByIdQuery(userId))
+                .filter(user -> signedIn.isEmpty() || Objects.equals(user.getOrganizationId(), signedIn.get().organizationId()))
+                .<ResponseEntity<?>>map(user -> ResponseEntity.ok(UserResourceFromEntityAssembler.toResourceFromEntity(user)))
+                .orElseGet(() -> ProblemDetails.toResponse(IamError.USER_NOT_FOUND));
     }
 }

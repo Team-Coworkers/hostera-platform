@@ -10,18 +10,13 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * Repository adapter that bridges the IAM user domain repository port with Spring Data JPA.
- */
+/** Repository adapter that bridges the IAM user domain repository port with Spring Data JPA. */
 @Repository
 public class UserRepositoryImpl implements UserRepository {
-
     private final UserPersistenceRepository userPersistenceRepository;
     private final DomainEventPublisher domainEventPublisher;
 
-    public UserRepositoryImpl(
-            UserPersistenceRepository userPersistenceRepository,
-            DomainEventPublisher domainEventPublisher) {
+    public UserRepositoryImpl(UserPersistenceRepository userPersistenceRepository, DomainEventPublisher domainEventPublisher) {
         this.userPersistenceRepository = userPersistenceRepository;
         this.domainEventPublisher = domainEventPublisher;
     }
@@ -42,6 +37,17 @@ public class UserRepositoryImpl implements UserRepository {
     }
 
     @Override
+    public List<User> findAllByOrganizationId(Long organizationId) {
+        return userPersistenceRepository.findAllByOrganizationIdOrderByIdAsc(organizationId).stream()
+                .map(UserPersistenceAssembler::toDomainFromPersistence).toList();
+    }
+
+    @Override
+    public long findLatestOrganizationId() {
+        return userPersistenceRepository.findLatestOrganizationId();
+    }
+
+    @Override
     public User save(User user) {
         var saved = userPersistenceRepository.save(UserPersistenceAssembler.toPersistenceFromDomain(user));
         var savedUser = UserPersistenceAssembler.toDomainFromPersistence(saved);
@@ -54,4 +60,3 @@ public class UserRepositoryImpl implements UserRepository {
         return userPersistenceRepository.existsByUsername(username);
     }
 }
-
