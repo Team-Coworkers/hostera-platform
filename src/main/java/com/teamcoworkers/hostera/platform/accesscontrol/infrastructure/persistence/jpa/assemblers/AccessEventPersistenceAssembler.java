@@ -7,23 +7,22 @@ import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobject
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.HolderType;
 import com.teamcoworkers.hostera.platform.accesscontrol.infrastructure.persistence.jpa.entities.AccessEventPersistenceEntity;
 
+/** Maps access events between the domain and the JPA persistence model. */
 public final class AccessEventPersistenceAssembler {
-
     private AccessEventPersistenceAssembler() {
     }
 
     public static AccessEvent toDomainFromPersistence(AccessEventPersistenceEntity entity) {
-        return AccessEvent.reconstitute(entity.getId(), entity.getPropertyId(), entity.getOccurredAt(),
-                entity.getCredentialId(), entity.getCardId(), entity.getHolderName(),
+        return AccessEvent.reconstitute(entity.getId(), entity.getPropertyId(), entity.getOccurredAt(), entity.getCredentialId(),
+                entity.getCardId(), entity.getHolderName(),
                 entity.getHolderType() == null ? null : HolderType.fromValue(entity.getHolderType()),
-                AccessPoint.fromValue(entity.getAccessPoint()), entity.getRoomId(),
-                AccessResult.fromValue(entity.getResult()),
+                AccessPoint.fromValue(entity.getAccessPoint()), entity.getRoomId(), AccessResult.fromValue(entity.getResult()),
                 entity.getDenialReason() == null ? null : DenialReason.fromValue(entity.getDenialReason()));
     }
 
     public static AccessEventPersistenceEntity toPersistenceFromDomain(AccessEvent event) {
         var entity = new AccessEventPersistenceEntity();
-        entity.setId(event.getId());
+        if (event.getId() != null) entity.setId(event.getId());
         entity.setPropertyId(event.getPropertyId());
         entity.setOccurredAt(event.getOccurredAt());
         entity.setCredentialId(event.getCredentialId());

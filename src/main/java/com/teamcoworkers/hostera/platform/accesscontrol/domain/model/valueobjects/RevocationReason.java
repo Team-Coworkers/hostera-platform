@@ -1,8 +1,6 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Reasons to revoke a credential. */
+/** Why a credential was revoked. */
 public enum RevocationReason {
     LOST_CARD("lost-card"),
     DAMAGED_CARD("damaged-card"),
@@ -17,15 +15,15 @@ public enum RevocationReason {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
     }
 
     public static RevocationReason fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown revocationReason: " + value));
+        if (value != null)
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(value.trim()) || candidate.name().equalsIgnoreCase(value.trim()))
+                    return candidate;
+        throw new IllegalArgumentException("'%s' is not a valid revocation reason".formatted(value));
     }
 }

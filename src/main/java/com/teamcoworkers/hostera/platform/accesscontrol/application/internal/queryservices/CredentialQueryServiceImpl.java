@@ -1,6 +1,6 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.application.internal.queryservices;
 
-import com.teamcoworkers.hostera.platform.accesscontrol.application.queries.GetAllCredentialsQuery;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.queries.GetAllCredentialsByPropertyIdQuery;
 import com.teamcoworkers.hostera.platform.accesscontrol.application.queries.GetCredentialByIdQuery;
 import com.teamcoworkers.hostera.platform.accesscontrol.application.queryservices.CredentialQueryService;
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.aggregates.Credential;
@@ -12,7 +12,6 @@ import java.util.Optional;
 
 @Service
 public class CredentialQueryServiceImpl implements CredentialQueryService {
-
     private final CredentialRepository credentialRepository;
 
     public CredentialQueryServiceImpl(CredentialRepository credentialRepository) {
@@ -20,14 +19,8 @@ public class CredentialQueryServiceImpl implements CredentialQueryService {
     }
 
     @Override
-    public List<Credential> handle(GetAllCredentialsQuery query) {
-        var credentials = query.bookingId() != null ? credentialRepository.findAllByBookingId(query.bookingId())
-                : query.propertyId() != null ? credentialRepository.findAllByPropertyId(query.propertyId())
-                : credentialRepository.findAll();
-        return credentials.stream()
-                .filter(credential -> query.propertyId() == null || query.propertyId().equals(credential.getPropertyId()))
-                .filter(credential -> query.roomId() == null || query.roomId().equals(credential.getRoomId()))
-                .toList();
+    public List<Credential> handle(GetAllCredentialsByPropertyIdQuery query) {
+        return credentialRepository.findAllByPropertyId(query.propertyId());
     }
 
     @Override

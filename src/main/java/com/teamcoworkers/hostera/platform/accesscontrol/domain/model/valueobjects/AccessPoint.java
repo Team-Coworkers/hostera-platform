@@ -1,12 +1,10 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Readers a credential can be presented to. */
+/** Reader where a card was presented. */
 public enum AccessPoint {
     MAIN_ENTRANCE("main-entrance"),
-    ELEVATOR("elevator"),
     ROOM_DOOR("room-door"),
+    ELEVATOR("elevator"),
     SERVICE_CORRIDOR("service-corridor"),
     STORAGE_ROOM("storage-room");
 
@@ -16,15 +14,15 @@ public enum AccessPoint {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
     }
 
     public static AccessPoint fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown accessPoint: " + value));
+        if (value != null)
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(value.trim()) || candidate.name().equalsIgnoreCase(value.trim()))
+                    return candidate;
+        throw new IllegalArgumentException("'%s' is not a valid access point".formatted(value));
     }
 }

@@ -1,115 +1,125 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.application.internal.commandservices;
 
-import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.*;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.EndGuestKeyCardsCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.IssueGuestKeyCardsCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.IssueStaffCredentialCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.ReplaceCredentialCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.RevokeCredentialCommand;
 import com.teamcoworkers.hostera.platform.accesscontrol.application.commandservices.CredentialCommandService;
-import com.teamcoworkers.hostera.platform.accesscontrol.application.internal.outboundservices.acl.ExternalRoomsService;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.errors.CredentialError;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.internal.outboundservices.acl.ExternalStaffService;
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.aggregates.Credential;
-import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.RevocationReason;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.CardId;
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.repositories.CredentialRepository;
-import com.teamcoworkers.hostera.platform.bookings.interfaces.acl.BookingsContextFacade;
-import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Optional;
+import java.util.HashSet;
+import java.util.List;
 
 /**
- * Issues, replaces and deletes credentials. A guest key card is only issued for the room of a
- * booking that is checked in, and never for a blocked room; a staff credential only for a staff
- * member of the same property.
+ * Encodes, revokes, replaces and ends credentials. A card can only belong to one usable credential
+ * of a property at a time, and a staff member holds one usable credential at most.
  */
 @Service
 public class CredentialCommandServiceImpl implements CredentialCommandService {
-
-    static final String SYSTEM_OPERATOR = "Hostera";
-
     private final CredentialRepository credentialRepository;
-    private final OrganizationsContextFacade organizationsContextFacade;
-    private final BookingsContextFacade bookingsContextFacade;
-    private final ExternalRoomsService externalRoomsService;
+    private final ExternalStaffService externalStaffService;
+    private final PropertyClock propertyClock;
 
-    public CredentialCommandServiceImpl(CredentialRepository credentialRepository,
-                                        OrganizationsContextFacade organizationsContextFacade,
-                                        BookingsContextFacade bookingsContextFacade,
-                                        ExternalRoomsService externalRoomsService) {
+    public CredentialCommandServiceImpl(CredentialRepository credentialRepository, ExternalStaffService externalStaffService,
+                                        PropertyClock propertyClock) {
         this.credentialRepository = credentialRepository;
-        this.organizationsContextFacade = organizationsContextFacade;
-        this.bookingsContextFacade = bookingsContextFacade;
-        this.externalRoomsService = externalRoomsService;
+        this.externalStaffService = externalStaffService;
+        this.propertyClock = propertyClock;
     }
 
     @Override
-    public Result<Credential, ApplicationError> handle(CreateCredentialCommand command) {
-        var data = command.data();
-        if (!organizationsContextFacade.existsPropertyById(data.propertyId()))
-            return Result.failure(ApplicationError.notFound("Property", String.valueOf(data.propertyId())));
-        Credential credential;
+    @Transactional
+    public Result<List<Credential>, CredentialError> handle(IssueGuestKeyCardsCommand command) {
+        if (command.cardIds() == null || command.cardIds().isEmpty()) return Result.failure(CredentialError.INVALID_INPUT);
+        if (new HashSet<>(command.cardIds()).size() != command.cardIds().size()) return Result.failure(CredentialError.DUPLICATE_CARD_ID);
+        for (var cardId : command.cardIds())
+            if (isCardInUse(command.propertyId(), cardId)) return Result.failure(CredentialError.DUPLICATE_CARD_ID);
+        List<Credential> keyCards;
         try {
-            credential = CredentialAssembler.toCredential(data);
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("credential", e.getMessage()));
+            var now = propertyClock.now();
+            keyCards = command.cardIds().stream().map(cardId -> Credential.guestKeyCard(command.propertyId(), command.bookingId(),
+                    command.bookingCode(), command.roomId(), command.holderName(), command.validityPeriod(), cardId,
+                    command.issuedBy(), now)).toList();
+        } catch (IllegalArgumentException | NullPointerException exception) {
+            return Result.failure(CredentialError.INVALID_INPUT);
         }
-        var rejection = checkIssuing(credential);
-        if (rejection.isPresent()) return Result.failure(rejection.get());
-        return Result.success(credentialRepository.save(credential));
+        return Result.success(keyCards.stream().map(credentialRepository::save).toList());
     }
 
     @Override
-    public Result<Credential, ApplicationError> handle(UpdateCredentialCommand command) {
-        var existing = credentialRepository.findById(command.credentialId());
-        if (existing.isEmpty())
-            return Result.failure(ApplicationError.notFound("Credential", String.valueOf(command.credentialId())));
-        var data = command.data();
-        if (!organizationsContextFacade.existsPropertyById(data.propertyId()))
-            return Result.failure(ApplicationError.notFound("Property", String.valueOf(data.propertyId())));
+    public Result<Credential, CredentialError> handle(IssueStaffCredentialCommand command) {
+        var staffMemberName = externalStaffService.fetchStaffMemberName(command.staffMemberId(), command.propertyId());
+        if (staffMemberName.isEmpty()) return Result.failure(CredentialError.STAFF_MEMBER_NOT_FOUND);
+        var now = propertyClock.now();
+        if (credentialRepository.findAllByStaffMemberId(command.staffMemberId()).stream().anyMatch(credential -> credential.isUsableAt(now)))
+            return Result.failure(CredentialError.STAFF_CREDENTIAL_EXISTS);
+        if (command.cardId() == null) return Result.failure(CredentialError.INVALID_INPUT);
+        if (isCardInUse(command.propertyId(), command.cardId())) return Result.failure(CredentialError.DUPLICATE_CARD_ID);
         try {
-            return Result.success(credentialRepository.save(CredentialAssembler.update(existing.get(), data)));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("credential", e.getMessage()));
+            return Result.success(credentialRepository.save(Credential.staffCredential(command.propertyId(), command.staffMemberId(),
+                    staffMemberName.get(), command.scope(), command.validityPeriod(), command.cardId(), command.issuedBy(), now)));
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(CredentialError.INVALID_INPUT);
         }
     }
 
     @Override
-    public Result<Long, ApplicationError> handle(DeleteCredentialCommand command) {
-        if (!credentialRepository.existsById(command.credentialId()))
-            return Result.failure(ApplicationError.notFound("Credential", String.valueOf(command.credentialId())));
-        credentialRepository.deleteById(command.credentialId());
-        return Result.success(command.credentialId());
+    public Result<Credential, CredentialError> handle(RevokeCredentialCommand command) {
+        var found = credentialRepository.findById(command.credentialId());
+        if (found.isEmpty()) return Result.failure(CredentialError.CREDENTIAL_NOT_FOUND);
+        try {
+            return Result.success(credentialRepository.save(found.get().revoke(command.reason(), command.note(),
+                    command.operatorId(), propertyClock.now())));
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(CredentialError.INVALID_INPUT);
+        } catch (IllegalStateException exception) {
+            return Result.failure(CredentialError.CREDENTIAL_NOT_USABLE);
+        }
     }
 
     @Override
-    public int handle(RevokeBookingCredentialsCommand command) {
-        int revoked = 0;
-        for (var credential : credentialRepository.findAllByBookingId(command.bookingId())) {
-            if (credential.revoke(command.revokedAt(), SYSTEM_OPERATOR, RevocationReason.OTHER,
-                    "Revoked automatically: booking " + command.bookingStatus())) {
-                credentialRepository.save(credential);
-                revoked++;
-            }
+    @Transactional
+    public Result<Credential, CredentialError> handle(ReplaceCredentialCommand command) {
+        var found = credentialRepository.findById(command.credentialId());
+        if (found.isEmpty()) return Result.failure(CredentialError.CREDENTIAL_NOT_FOUND);
+        var credential = found.get();
+        if (command.cardId() == null) return Result.failure(CredentialError.INVALID_INPUT);
+        if (isCardInUse(credential.getPropertyId(), command.cardId())) return Result.failure(CredentialError.DUPLICATE_CARD_ID);
+        Credential replacement;
+        try {
+            replacement = credential.replaceWith(command.cardId(), command.operatorId(), propertyClock.now());
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(CredentialError.INVALID_INPUT);
+        } catch (IllegalStateException exception) {
+            return Result.failure(CredentialError.CREDENTIAL_NOT_USABLE);
         }
-        return revoked;
+        credentialRepository.save(credential);
+        return Result.success(credentialRepository.save(replacement));
     }
 
-    /** @return why the credential cannot be issued, if it cannot */
-    private Optional<ApplicationError> checkIssuing(Credential credential) {
-        if (credential.isRevoked()) return Optional.empty();
-        if (!credential.isGuestKeyCard()) {
-            if (!organizationsContextFacade.isStaffMemberOfProperty(credential.getStaffMemberId(), credential.getPropertyId()))
-                return Optional.of(ApplicationError.validationError("credential",
-                        "Staff member %d does not work at property %d".formatted(credential.getStaffMemberId(),
-                                credential.getPropertyId())));
-            return Optional.empty();
-        }
-        if (!bookingsContextFacade.existsBookingById(credential.getBookingId()))
-            return Optional.of(ApplicationError.notFound("Booking", String.valueOf(credential.getBookingId())));
-        if (!bookingsContextFacade.isGuestInHouse(credential.getBookingId(), credential.getPropertyId(), credential.getRoomId()))
-            return Optional.of(ApplicationError.businessRuleViolation("guest-in-house",
-                    "Room %d is not assigned to booking %d while its guest is checked in".formatted(
-                            credential.getRoomId(), credential.getBookingId())));
-        if (externalRoomsService.isRoomBlocked(credential.getPropertyId(), credential.getRoomId()))
-            return Optional.of(ApplicationError.businessRuleViolation("room-available",
-                    "Room %d is blocked".formatted(credential.getRoomId())));
-        return Optional.empty();
+    @Override
+    @Transactional
+    public Result<List<Credential>, CredentialError> handle(EndGuestKeyCardsCommand command) {
+        if (command.bookingId() == null || command.bookingId() <= 0 || command.endAt() == null)
+            return Result.failure(CredentialError.INVALID_INPUT);
+        var ended = credentialRepository.findAllByBookingId(command.bookingId()).stream()
+                .filter(keyCard -> keyCard.endAt(command.endAt()))
+                .map(credentialRepository::save)
+                .toList();
+        return Result.success(ended);
+    }
+
+    private boolean isCardInUse(Long propertyId, CardId cardId) {
+        var now = propertyClock.now();
+        return credentialRepository.findAllByPropertyIdAndCardId(propertyId, cardId).stream().anyMatch(credential -> credential.isUsableAt(now));
     }
 }

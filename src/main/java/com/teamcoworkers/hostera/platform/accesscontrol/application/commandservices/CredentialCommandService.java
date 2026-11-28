@@ -1,18 +1,22 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.application.commandservices;
 
-import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.*;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.EndGuestKeyCardsCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.IssueGuestKeyCardsCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.IssueStaffCredentialCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.ReplaceCredentialCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.RevokeCredentialCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.errors.CredentialError;
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.aggregates.Credential;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 
+import java.util.List;
+
 public interface CredentialCommandService {
-
-    Result<Credential, ApplicationError> handle(CreateCredentialCommand command);
-
-    Result<Credential, ApplicationError> handle(UpdateCredentialCommand command);
-
-    Result<Long, ApplicationError> handle(DeleteCredentialCommand command);
-
-    /** @return how many key cards were revoked */
-    int handle(RevokeBookingCredentialsCommand command);
+    Result<List<Credential>, CredentialError> handle(IssueGuestKeyCardsCommand command);
+    Result<Credential, CredentialError> handle(IssueStaffCredentialCommand command);
+    Result<Credential, CredentialError> handle(RevokeCredentialCommand command);
+    /** @return the new credential */
+    Result<Credential, CredentialError> handle(ReplaceCredentialCommand command);
+    /** @return the key cards that were ended */
+    Result<List<Credential>, CredentialError> handle(EndGuestKeyCardsCommand command);
 }
