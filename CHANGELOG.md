@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 ### Added
 
 - Errors answered as Problem Details whose `title` is a stable error code (for example
@@ -43,10 +45,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The demonstration bookings, payments, RFID credentials and access events are moved to the
+  current day when the seed loads, so the demo always shows arrivals, stays and departures around
+  today.
 - Rooms no longer store a status: the availability of each day comes from the bookings and the
   status periods.
 - Rate plans are deactivated instead of deleted.
 - `POST /api/v1/tokens` and `POST /api/v1/users` remain only as aliases of sign-in and sign-up.
+
+### Fixed
+
+- `/health` answers `{"status": "Healthy"}` as JSON when the request accepts only JSON, and plain
+  text otherwise; it no longer labels the plain text as JSON.
+- Unauthenticated requests answer `401` problem details with `type` set to `about:blank`.
 
 ## [0.3.2] - 2026-11-14
 
@@ -100,7 +111,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `organizationId` and `propertyId`, OpenAPI documentation and the demonstration seed.
 - Multi-stage `Dockerfile` for the deployment.
 
-[Unreleased]: https://github.com/Team-Coworkers/hostera-platform/compare/v0.3.2...develop
+[Unreleased]: https://github.com/Team-Coworkers/hostera-platform/compare/v0.4.0...develop
+[0.4.0]: https://github.com/Team-Coworkers/hostera-platform/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/Team-Coworkers/hostera-platform/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Team-Coworkers/hostera-platform/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Team-Coworkers/hostera-platform/compare/v0.2.0...v0.3.0
