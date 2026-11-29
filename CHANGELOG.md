@@ -28,6 +28,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ETag` and `If-Match` on bookings, `Idempotency-Key` and `Idempotent-Replayed` on payments, and
   `X-Total-Count` on paged lists.
 - Manual test report of the API in `docs/api-manual-test.md`.
+- Opening quantity of a new inventory item (`openingQuantity`), recorded as one `opening-stock`
+  adjustment at its primary location.
+- Internal stock transfers between the storage locations of a property:
+  `POST` and `GET /api/v1/properties/{propertyId}/stock-transfers`. A transfer records one adjustment
+  out and one in with its reference and never leaves negative stock (`InsufficientStock`).
+- Overview bounded context: `GET /api/v1/properties/{propertyId}/overview?from=&to=` with the revenue
+  per room, the occupancy in total and per day, the arrivals of today and the rooms by status of
+  today, computed from bookings, payments and rooms in the time zone of the properties.
+- Communications bounded context: `POST` and `GET /api/v1/bookings/{bookingId}/messages` record
+  messages to the guest from the `booking-confirmation` and `arrival-reminder` templates in English or
+  Spanish, without sending emails.
+- `InventoryError`, `OverviewError` and `CommunicationError` problem details in English and Spanish.
 
 ### Changed
 
