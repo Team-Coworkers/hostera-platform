@@ -13,6 +13,7 @@ import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.Sta
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.BookingRepository;
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.PaymentRepository;
 import com.teamcoworkers.hostera.platform.bookings.infrastructure.persistence.jpa.assemblers.BookingPersistenceAssembler;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.SeedCalendar;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -63,13 +64,15 @@ public class BookingsSeedEventHandler {
 
     private final BookingRepository bookingRepository;
     private final PaymentRepository paymentRepository;
+    private final SeedCalendar seedCalendar;
     private final boolean seedEnabled;
     private final JsonMapper jsonMapper = JsonMapper.builder().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
 
-    public BookingsSeedEventHandler(BookingRepository bookingRepository, PaymentRepository paymentRepository,
+    public BookingsSeedEventHandler(BookingRepository bookingRepository, PaymentRepository paymentRepository, SeedCalendar seedCalendar,
                                     @Value("${app.seed.enabled:true}") boolean seedEnabled) {
         this.bookingRepository = bookingRepository;
         this.paymentRepository = paymentRepository;
+        this.seedCalendar = seedCalendar;
         this.seedEnabled = seedEnabled;
     }
 
@@ -81,23 +84,24 @@ public class BookingsSeedEventHandler {
         var payments = read("seed/payments.json", PaymentsFile.class).payments();
         bookings.forEach(row -> bookingRepository.save(toBooking(row)));
         payments.forEach(row -> paymentRepository.save(Payment.reconstitute(null, row.propertyId(), row.bookingId(), row.amount(),
-                PaymentMethod.fromValue(row.method()), row.paidAt(), row.reference(), BookingPersistenceAssembler.operator(row.recordedBy()), null)));
-        LOGGER.info("Seeded {} bookings and {} payments", bookings.size(), payments.size());
+                PaymentMethod.fromValue(row.method()), seedCalendar.shift(row.paidAt()), row.reference(), BookingPersistenceAssembler.operator(row.recordedBy()), null)));
+        LOGGER.info("Seeded {} bookings and {} payments, moved {} days to today", bookings.size(), payments.size(),
+                seedCalendar.offsetDays());
     }
 
-    private static Booking toBooking(BookingRow row) {
+    private Booking toBooking(BookingRow row) {
         var guest = new GuestDetails(row.guestName(), row.guestEmail(), row.guestPhone(),
                 row.preferredLanguage() == null ? PreferredLanguage.ES : PreferredLanguage.fromValue(row.preferredLanguage()));
-        var stay = new StayDetails(row.checkInDate(), row.checkOutDate(), row.guests(), row.roomTypeId(), row.roomId(), row.ratePlanId());
+        var stay = new StayDetails(seedCalendar.shift(row.checkInDate()), seedCalendar.shift(row.checkOutDate()), row.guests(), row.roomTypeId(), row.roomId(), row.ratePlanId());
         return Booking.reconstitute(null, row.propertyId(), 1, row.code(), BookingStatus.fromValue(row.status()), guest, stay,
-                row.totalAmount(), row.guestRequest(), row.createdAt() == null ? null : row.createdAt().atStartOfDay().toInstant(ZoneOffset.UTC),
-                row.confirmedAt(), BookingPersistenceAssembler.operator(row.confirmedBy()), row.cancelledAt(),
+                row.totalAmount(), row.guestRequest(), row.createdAt() == null ? null : seedCalendar.shift(row.createdAt()).atStartOfDay().toInstant(ZoneOffset.UTC),
+                seedCalendar.shift(row.confirmedAt()), BookingPersistenceAssembler.operator(row.confirmedBy()), seedCalendar.shift(row.cancelledAt()),
                 BookingPersistenceAssembler.operator(row.cancelledBy()),
                 blank(row.cancellationReason()) ? null : CancellationReason.fromValue(row.cancellationReason()), row.cancellationNote(),
-                row.noShowAt(), BookingPersistenceAssembler.operator(row.noShowBy()), row.checkedInAt(),
+                seedCalendar.shift(row.noShowAt()), BookingPersistenceAssembler.operator(row.noShowBy()), seedCalendar.shift(row.checkedInAt()),
                 BookingPersistenceAssembler.operator(row.checkedInBy()),
                 blank(row.guestDocumentType()) ? null : DocumentType.fromValue(row.guestDocumentType()), row.guestDocumentNumber(),
-                row.checkedOutAt(), BookingPersistenceAssembler.operator(row.checkedOutBy()),
+                seedCalendar.shift(row.checkedOutAt()), BookingPersistenceAssembler.operator(row.checkedOutBy()),
                 blank(row.roomCondition()) ? null : RoomCondition.fromValue(row.roomCondition()), row.departureNote());
     }
 

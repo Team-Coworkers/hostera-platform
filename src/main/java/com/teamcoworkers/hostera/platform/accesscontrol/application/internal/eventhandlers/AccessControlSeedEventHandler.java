@@ -16,6 +16,7 @@ import com.teamcoworkers.hostera.platform.accesscontrol.domain.repositories.Acce
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.repositories.CredentialRepository;
 import com.teamcoworkers.hostera.platform.accesscontrol.infrastructure.persistence.jpa.assemblers.CredentialPersistenceAssembler;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.SeedCalendar;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,15 +62,18 @@ public class AccessControlSeedEventHandler {
 
     private final CredentialRepository credentialRepository;
     private final AccessEventRepository accessEventRepository;
+    private final SeedCalendar seedCalendar;
     private final boolean seedEnabled;
     private final JsonMapper jsonMapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .build();
 
     public AccessControlSeedEventHandler(CredentialRepository credentialRepository, AccessEventRepository accessEventRepository,
+                                         SeedCalendar seedCalendar,
                                          @Value("${app.seed.enabled:true}") boolean seedEnabled) {
         this.credentialRepository = credentialRepository;
         this.accessEventRepository = accessEventRepository;
+        this.seedCalendar = seedCalendar;
         this.seedEnabled = seedEnabled;
     }
 
@@ -80,7 +84,7 @@ public class AccessControlSeedEventHandler {
         var credentials = read("seed/credentials.json", CredentialsFile.class).credentials();
         var accessEvents = read("seed/access-events.json", AccessEventsFile.class).accessEvents();
         credentials.forEach(row -> credentialRepository.save(toCredential(row)));
-        accessEvents.forEach(row -> accessEventRepository.save(AccessEvent.reconstitute(null, row.propertyId(), row.occurredAt(),
+        accessEvents.forEach(row -> accessEventRepository.save(AccessEvent.reconstitute(null, row.propertyId(), seedCalendar.shift(row.occurredAt()),
                 row.credentialId(), row.cardId(), row.holderName(),
                 row.holderType() == null ? null : HolderType.fromValue(row.holderType()),
                 AccessPoint.fromValue(row.accessPoint()), row.roomId(), AccessResult.fromValue(row.result()),
@@ -88,14 +92,14 @@ public class AccessControlSeedEventHandler {
         LOGGER.info("Seeded {} credentials and {} access events", credentials.size(), accessEvents.size());
     }
 
-    private static Credential toCredential(CredentialRow row) {
+    private Credential toCredential(CredentialRow row) {
         var revocation = row.revokedAt() == null ? null : new Revocation(
                 row.revocationReason() == null ? RevocationReason.OTHER : RevocationReason.fromValue(row.revocationReason()),
-                row.revocationNote(), row.revokedAt(), CredentialPersistenceAssembler.operator(row.revokedBy()));
+                row.revocationNote(), seedCalendar.shift(row.revokedAt()), CredentialPersistenceAssembler.operator(row.revokedBy()));
         return Credential.reconstitute(null, row.propertyId(), new CardId(row.cardId()), CredentialType.fromValue(row.type()),
                 row.holderName(), row.staffMemberId(), row.bookingId(), row.bookingCode(), row.roomId(),
                 row.scope() == null || row.scope().isBlank() ? null : StaffScope.fromValue(row.scope()),
-                new ValidityPeriod(row.validFrom(), row.validUntil()), row.issuedAt(),
+                new ValidityPeriod(seedCalendar.shift(row.validFrom()), seedCalendar.shift(row.validUntil())), seedCalendar.shift(row.issuedAt()),
                 CredentialPersistenceAssembler.operator(row.issuedBy()), revocation);
     }
 
