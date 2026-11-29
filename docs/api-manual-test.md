@@ -65,6 +65,9 @@ Manual run of the property-scoped API after merging `feature/shared-api-conventi
   `UnauthorizedRequestHandlerEntryPoint.commence(UnauthorizedRequestHandlerEntryPoint.java:33)`.
 - **Impact:** a frontend whose token expired receives a 500 and cannot tell that it has to sign
   in again; the same happens in Swagger UI before pressing *Authorize*.
+- **Resolved in `4aea386`:** the same request now answers `401` with `WWW-Authenticate: Bearer`
+  and the `AuthenticationRequired` problem detail (`type: about:blank`) for the three `Accept`
+  values. See [Retest](#retest).
 
 ### 2. `GET /health` with `Accept: application/json` answers 500
 
@@ -74,6 +77,36 @@ Manual run of the property-scoped API after merging `feature/shared-api-conventi
 - **Log:** `HttpMediaTypeNotAcceptableException: No acceptable representation`, handled by
   `GlobalExceptionHandler` as an unexpected error.
 - **Impact:** low; a health probe or client that only accepts JSON reports the service as down.
+- **Resolved in `4aea386`:** `Accept: application/json` now answers `200`, and an `Accept` the
+  endpoint does not offer (`application/xml`) answers `406` instead of `500`. See [Retest](#retest).
+
+## Retest
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-11-28 |
+| Commit | `develop` at `955d486` (merge of `fix/unauthorized-and-health`, fix `4aea386`) |
+| Run | Docker image built from the `Dockerfile` (`prod` profile, security enabled), PostgreSQL 17 empty at start |
+
+| # | Request | Result | Status |
+| --- | --- | --- | --- |
+| R1 | `GET /api/v1/properties` without `Authorization`, `Accept: */*` | `401`, `WWW-Authenticate: Bearer`, `application/problem+json` with `type: about:blank`, `title: AuthenticationRequired`, "A valid bearer token is required in the Authorization header." | Pass |
+| R2 | Same request with `Accept: application/json` | `401`, same headers and problem detail | Pass |
+| R3 | Same request with the browser `Accept` (`text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`) | `401`, same headers and problem detail | Pass |
+| R4 | `GET /health` with `Accept: */*` | `200`, `text/plain`, `Healthy` | Pass |
+| R5 | `GET /health` with `Accept: application/json` | `200`, `Content-Type: application/json`, body `Healthy` | Pass (see note) |
+| R6 | `GET /health` with `Accept: application/xml` | `406 Not Acceptable` | Pass |
+| R7 | Booking flow with `demo.hostera`: create, confirm (with a stale `If-Match` first), check-in with `A1B2`, check-out before paying, payment, replayed payment, payment over the balance, check-out | `201`, `409 ConcurrencyConflict`, `200`, `200`, `409 BalanceDue`, `201`, `200` with `Idempotent-Replayed: true`, `422 PaymentExceedsBalance`, `200`; `ETag` from `"1"` to `"5"` | Pass |
+| R8 | Errors in both languages and organization scope with `demo.arequipa` (steps 17 to 23) | Same results as the first run (`RoomNotFound` in English and Spanish, `404` for properties 1 and 2, their bookings and booking 23) | Pass |
+
+The server log of the retest has no errors.
+
+Notes for a later change, not blocking:
+
+- With `Accept: application/json`, `/health` answers the plain text `Healthy` labeled as
+  `application/json`, which is not valid JSON (a JSON parser rejects it). A JSON body such as
+  `{"status":"Healthy"}` or the string `"Healthy"` would fit the content type.
+- The `406` answer has an empty body, while the other errors are problem details.
 
 ## Observations (not bugs)
 
