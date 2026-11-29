@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Errors answered as Problem Details whose `title` is a stable error code (for example
+  `RoomNotFound`) and whose `detail` is in English or Spanish according to `Accept-Language`.
+- User profiles with full name, role (`OperationsManager` or `Operator`) and organization; the
+  new `POST /api/v1/authentication/sign-in` and `POST /api/v1/authentication/sign-up` return the
+  profile with the token, and signing up starts a new organization.
+- Organization scope: a user only reaches the properties of its organization, and the resources
+  of another organization answer `404`.
+- Demonstration accounts `demo.hostera` (organization 1) and `demo.arequipa` (organization 2,
+  property Arequipa 01), both with the password `HosteraDemo2026`.
+- Property routes under `/api/v1/properties/{propertyId}/...` for rooms, room types, rate plans,
+  daily rates, status periods, RFID credentials, access events, bookings and payments.
+- Seven-day room availability calendar, room status over a range of days and pricing of a range
+  of nights with `PUT /api/v1/rate-plans/{ratePlanId}/daily-rates`.
+- RFID credentials encoded for guests and staff, revoked or replaced while keeping their
+  history, and access events decided by the credential active at that moment.
+- Booking lifecycle: `POST /api/v1/bookings/{bookingId}/transitions`, check-in with identity
+  verification and key cards, and check-out with the balance paid.
+- `ETag` and `If-Match` on bookings, `Idempotency-Key` and `Idempotent-Replayed` on payments, and
+  `X-Total-Count` on paged lists.
+- Manual test report of the API in `docs/api-manual-test.md`.
+
+### Changed
+
+- Rooms no longer store a status: the availability of each day comes from the bookings and the
+  status periods.
+- Rate plans are deactivated instead of deleted.
+- `POST /api/v1/tokens` and `POST /api/v1/users` remain only as aliases of sign-in and sign-up.
+
 ## [0.3.2] - 2026-11-14
 
 ### Fixed
