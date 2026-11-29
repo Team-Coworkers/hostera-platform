@@ -1,87 +1,96 @@
 package com.teamcoworkers.hostera.platform.bookings.application.internal.commandservices;
 
-import com.teamcoworkers.hostera.platform.bookings.application.commands.CreatePaymentCommand;
-import com.teamcoworkers.hostera.platform.bookings.application.commands.DeletePaymentCommand;
-import com.teamcoworkers.hostera.platform.bookings.application.commands.UpdatePaymentCommand;
+import com.teamcoworkers.hostera.platform.bookings.application.commands.RecordPaymentCommand;
 import com.teamcoworkers.hostera.platform.bookings.application.commandservices.PaymentCommandService;
+import com.teamcoworkers.hostera.platform.bookings.application.commandservices.RecordedPayment;
+import com.teamcoworkers.hostera.platform.bookings.application.errors.BookingError;
 import com.teamcoworkers.hostera.platform.bookings.domain.model.aggregates.Booking;
 import com.teamcoworkers.hostera.platform.bookings.domain.model.aggregates.Payment;
-import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.PaymentMethod;
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.BookingRepository;
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.PaymentRepository;
-import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 /**
- * Records, replaces and deletes payments. A payment must point to an existing booking of the same
- * property.
+ * Records the payments of the bookings. A payment never exceeds the balance due, and a request
+ * repeated with the same idempotency key returns the payment recorded the first time.
  */
 @Service
 public class PaymentCommandServiceImpl implements PaymentCommandService {
+    /** How far ahead of the platform the clock of the client may run. */
+    private static final Duration CLOCK_TOLERANCE = Duration.ofMinutes(5);
 
     private final PaymentRepository paymentRepository;
     private final BookingRepository bookingRepository;
-    private final OrganizationsContextFacade organizationsContextFacade;
+    private final PropertyClock propertyClock;
 
-    public PaymentCommandServiceImpl(PaymentRepository paymentRepository, BookingRepository bookingRepository,
-                                     OrganizationsContextFacade organizationsContextFacade) {
+    public PaymentCommandServiceImpl(PaymentRepository paymentRepository, BookingRepository bookingRepository, PropertyClock propertyClock) {
         this.paymentRepository = paymentRepository;
         this.bookingRepository = bookingRepository;
-        this.organizationsContextFacade = organizationsContextFacade;
+        this.propertyClock = propertyClock;
     }
 
     @Override
-    public Result<Payment, ApplicationError> handle(CreatePaymentCommand command) {
-        var invalidReference = checkReferences(command.propertyId(), command.bookingId());
-        if (invalidReference.isPresent()) return Result.failure(invalidReference.get());
-        try {
-            return Result.success(paymentRepository.save(new Payment(command.propertyId(), command.bookingId(),
-                    command.amount(), PaymentMethod.fromValue(command.method()), command.paidAt(),
-                    command.reference(), command.recordedBy())));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("payment", e.getMessage()));
+    @Transactional
+    public Result<RecordedPayment, BookingError> handle(RecordPaymentCommand command) {
+        var found = bookingRepository.findById(command.bookingId());
+        if (found.isEmpty()) return Result.failure(BookingError.BOOKING_NOT_FOUND);
+        var booking = found.get();
+        var idempotencyKey = command.idempotencyKey() == null || command.idempotencyKey().isBlank() ? null : command.idempotencyKey().trim();
+        // A repeated request returns the payment it recorded the first time, whatever the booking looks like now
+        if (idempotencyKey != null) {
+            var replay = replay(booking, command, idempotencyKey);
+            if (replay.isPresent()) return replay.get();
         }
-    }
-
-    @Override
-    public Result<Payment, ApplicationError> handle(UpdatePaymentCommand command) {
-        var existing = paymentRepository.findById(command.paymentId());
-        if (existing.isEmpty())
-            return Result.failure(ApplicationError.notFound("Payment", String.valueOf(command.paymentId())));
-        var invalidReference = checkReferences(command.propertyId(), command.bookingId());
-        if (invalidReference.isPresent()) return Result.failure(invalidReference.get());
+        if (command.expectedVersion() != null && command.expectedVersion() != booking.getVersion())
+            return Result.failure(BookingError.CONCURRENCY_CONFLICT);
+        if (!booking.acceptsPayments()) return Result.failure(BookingError.PAYMENTS_NOT_ACCEPTED);
+        if (command.amount() == null || command.amount().signum() <= 0 || command.amount().stripTrailingZeros().scale() > 2)
+            return Result.failure(BookingError.INVALID_PAYMENT_AMOUNT);
+        var paidAt = command.paidAt() == null ? propertyClock.now() : command.paidAt();
+        if (paidAt.isAfter(propertyClock.now().plus(CLOCK_TOLERANCE))) return Result.failure(BookingError.INVALID_PAYMENT_DATE);
+        var paidAmount = paidAmount(booking.getId());
+        if (command.amount().compareTo(booking.balanceDue(paidAmount)) > 0) return Result.failure(BookingError.PAYMENT_EXCEEDS_BALANCE);
+        Payment payment;
         try {
-            var payment = existing.get().updateInformation(command.propertyId(), command.bookingId(),
-                    command.amount(), PaymentMethod.fromValue(command.method()), command.paidAt(),
-                    command.reference(), command.recordedBy());
-            return Result.success(paymentRepository.save(payment));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("payment", e.getMessage()));
+            payment = new Payment(booking.getPropertyId(), booking.getId(), command.amount(), command.method(), paidAt,
+                    command.reference(), command.recordedBy(), idempotencyKey);
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(BookingError.INVALID_INPUT);
         }
+        Payment saved;
+        try {
+            saved = paymentRepository.save(payment);
+        } catch (DataIntegrityViolationException exception) {
+            // Another request with the same key was recorded first
+            return idempotencyKey == null ? Result.failure(BookingError.CONCURRENCY_CONFLICT)
+                    : replay(booking, command, idempotencyKey).orElse(Result.failure(BookingError.IDEMPOTENCY_KEY_REUSED));
+        }
+        var savedBooking = bookingRepository.save(booking.acceptPayment());
+        var newPaidAmount = paidAmount.add(saved.getAmount());
+        return Result.success(new RecordedPayment(saved, savedBooking.balanceDue(newPaidAmount), savedBooking.paymentStatus(newPaidAmount),
+                savedBooking.getVersion(), false));
     }
 
-    @Override
-    public Result<Long, ApplicationError> handle(DeletePaymentCommand command) {
-        if (!paymentRepository.existsById(command.paymentId()))
-            return Result.failure(ApplicationError.notFound("Payment", String.valueOf(command.paymentId())));
-        paymentRepository.deleteById(command.paymentId());
-        return Result.success(command.paymentId());
+    private Optional<Result<RecordedPayment, BookingError>> replay(Booking booking, RecordPaymentCommand command, String idempotencyKey) {
+        var existing = paymentRepository.findByBookingIdAndIdempotencyKey(booking.getId(), idempotencyKey);
+        if (existing.isEmpty()) return Optional.empty();
+        if (command.amount() == null || !existing.get().matches(booking.getId(), command.amount(), command.method()))
+            return Optional.of(Result.failure(BookingError.IDEMPOTENCY_KEY_REUSED));
+        var paidAmount = paidAmount(booking.getId());
+        return Optional.of(Result.success(new RecordedPayment(existing.get(), booking.balanceDue(paidAmount), booking.paymentStatus(paidAmount),
+                booking.getVersion(), true)));
     }
 
-    /** @return the error when the property or the booking does not exist, or they do not match */
-    private Optional<ApplicationError> checkReferences(Long propertyId, Long bookingId) {
-        if (!organizationsContextFacade.existsPropertyById(propertyId))
-            return Optional.of(ApplicationError.notFound("Property", String.valueOf(propertyId)));
-        Optional<Booking> booking = bookingId == null ? Optional.empty() : bookingRepository.findById(bookingId);
-        if (booking.isEmpty())
-            return Optional.of(ApplicationError.notFound("Booking", String.valueOf(bookingId)));
-        if (!booking.get().getPropertyId().equals(propertyId))
-            return Optional.of(ApplicationError.validationError("payment",
-                    "Booking %d does not belong to property %d".formatted(bookingId, propertyId)));
-        return Optional.empty();
+    private BigDecimal paidAmount(Long bookingId) {
+        return paymentRepository.sumAmountsByBookingIds(List.of(bookingId)).getOrDefault(bookingId, BigDecimal.ZERO);
     }
 }

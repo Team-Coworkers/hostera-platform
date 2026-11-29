@@ -13,8 +13,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 
 /**
- * Row of the bookings table. The moment the booking was made is stored as {@code booked_at}
- * because {@code created_at} is the audit column every entity inherits.
+ * JPA persistence model of bookings. The operators are stored as the id of the staff member; the
+ * history of the first releases kept a name instead, which is read as no operator. The version was
+ * added later, so existing rows read it as 1.
  */
 @Entity
 @Table(name = "bookings")
@@ -24,7 +25,9 @@ import java.time.LocalDate;
 public class BookingPersistenceEntity extends AuditableAbstractPersistenceEntity {
     @Column(nullable = false)
     private Long propertyId;
-    @Column(nullable = false)
+    @Column(name = "booking_version")
+    private Integer version;
+    @Column(nullable = false, unique = true)
     private String code;
     @Column(nullable = false)
     private String status;
@@ -50,6 +53,7 @@ public class BookingPersistenceEntity extends AuditableAbstractPersistenceEntity
     private String guestRequest;
     @Column(name = "booked_at", nullable = false)
     private LocalDate bookedAt;
+    private Instant requestedAt;
     private Instant confirmedAt;
     private String confirmedBy;
     private Instant cancelledAt;

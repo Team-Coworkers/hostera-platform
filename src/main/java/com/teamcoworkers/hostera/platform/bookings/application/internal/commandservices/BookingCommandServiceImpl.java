@@ -1,121 +1,149 @@
 package com.teamcoworkers.hostera.platform.bookings.application.internal.commandservices;
 
-import com.teamcoworkers.hostera.platform.bookings.application.commands.BookingData;
 import com.teamcoworkers.hostera.platform.bookings.application.commands.CreateBookingCommand;
-import com.teamcoworkers.hostera.platform.bookings.application.commands.DeleteBookingCommand;
+import com.teamcoworkers.hostera.platform.bookings.application.commands.TransitionBookingCommand;
 import com.teamcoworkers.hostera.platform.bookings.application.commands.UpdateBookingCommand;
 import com.teamcoworkers.hostera.platform.bookings.application.commandservices.BookingCommandService;
-import com.teamcoworkers.hostera.platform.bookings.application.internal.outboundservices.acl.ExternalRoomsService;
+import com.teamcoworkers.hostera.platform.bookings.application.errors.BookingError;
+import com.teamcoworkers.hostera.platform.bookings.application.internal.outboundservices.acl.ExternalRoomService;
 import com.teamcoworkers.hostera.platform.bookings.domain.model.aggregates.Booking;
-import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.BookingLifecycle;
-import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.BookingStatus;
-import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.Guest;
-import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.StayPeriod;
+import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.CancellationReason;
+import com.teamcoworkers.hostera.platform.bookings.domain.model.valueobjects.StayDetails;
 import com.teamcoworkers.hostera.platform.bookings.domain.repositories.BookingRepository;
-import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
 
 /**
- * Creates, replaces and deletes bookings.
- * <p>
- * Besides the booking invariants, it checks that the property exists and that no other active
- * booking holds the same room for overlapping nights. A guest cannot check in to a room the rooms
- * context reports as blocked or out of service.
- * </p>
+ * Creates, changes and moves bookings along their statuses. A booking can only take a room of its
+ * room type, under a rate plan that sells that type, on nights that no other booking and no
+ * Blocked or Out of service status holds.
  */
 @Service
 public class BookingCommandServiceImpl implements BookingCommandService {
+    private static final int MAX_CODE_ATTEMPTS = 10;
 
     private final BookingRepository bookingRepository;
-    private final OrganizationsContextFacade organizationsContextFacade;
-    private final ExternalRoomsService externalRoomsService;
+    private final ExternalRoomService externalRoomService;
+    private final PropertyClock propertyClock;
 
-    public BookingCommandServiceImpl(BookingRepository bookingRepository,
-                                     OrganizationsContextFacade organizationsContextFacade,
-                                     ExternalRoomsService externalRoomsService) {
+    public BookingCommandServiceImpl(BookingRepository bookingRepository, ExternalRoomService externalRoomService, PropertyClock propertyClock) {
         this.bookingRepository = bookingRepository;
-        this.organizationsContextFacade = organizationsContextFacade;
-        this.externalRoomsService = externalRoomsService;
+        this.externalRoomService = externalRoomService;
+        this.propertyClock = propertyClock;
     }
 
     @Override
-    public Result<Booking, ApplicationError> handle(CreateBookingCommand command) {
-        var data = command.data();
-        if (!organizationsContextFacade.existsPropertyById(data.propertyId()))
-            return Result.failure(ApplicationError.notFound("Property", String.valueOf(data.propertyId())));
-        Booking booking;
-        try {
-            booking = new Booking(data.propertyId(), data.code(), BookingStatus.fromValue(data.status()),
-                    toGuest(data), new StayPeriod(data.checkInDate(), data.checkOutDate()), data.guests(),
-                    data.roomTypeId(), data.roomId(), data.ratePlanId(), data.totalAmount(), data.guestRequest(),
-                    data.createdAt(), toLifecycle(data));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("booking", e.getMessage()));
+    public Result<Booking, BookingError> handle(CreateBookingCommand command) {
+        var stay = command.stay();
+        var error = validateBookability(command.propertyId(), stay, null);
+        if (error.isPresent()) return Result.failure(error.get());
+        var totalAmount = externalRoomService.quoteStay(stay.roomTypeId(), stay.ratePlanId(), stay.checkInDate(), stay.checkOutDate());
+        if (totalAmount.isEmpty()) return Result.failure(BookingError.ROOM_TYPE_NOT_FOUND);
+        // The unique code rejects a code that another request took first; the next attempt takes the following number
+        var takenNumber = 0;
+        for (var attempt = 1; ; attempt++) {
+            var code = Booking.nextCode(command.propertyId(),
+                    Math.max(takenNumber, bookingRepository.findLatestCodeNumberByPropertyId(command.propertyId())));
+            Booking booking;
+            try {
+                booking = new Booking(command.propertyId(), code, command.guest(), stay, command.guestRequest(), totalAmount.get(),
+                        propertyClock.now(), command.notifyGuest());
+            } catch (IllegalArgumentException exception) {
+                return Result.failure(BookingError.INVALID_INPUT);
+            }
+            try {
+                return Result.success(bookingRepository.save(booking));
+            } catch (DataIntegrityViolationException exception) {
+                if (attempt >= MAX_CODE_ATTEMPTS) throw exception;
+                takenNumber = Booking.numberOf(code);
+            }
         }
-        var conflict = findConflict(booking);
-        if (conflict.isPresent()) return Result.failure(conflict.get());
+    }
+
+    @Override
+    public Result<Booking, BookingError> handle(UpdateBookingCommand command) {
+        var found = bookingRepository.findById(command.bookingId());
+        if (found.isEmpty()) return Result.failure(BookingError.BOOKING_NOT_FOUND);
+        var booking = found.get();
+        if (command.expectedVersion() != null && command.expectedVersion() != booking.getVersion())
+            return Result.failure(BookingError.CONCURRENCY_CONFLICT);
+        if (!booking.isEditable()) return Result.failure(BookingError.NOT_EDITABLE);
+        var error = validateBookability(booking.getPropertyId(), command.stay(), booking);
+        if (error.isPresent()) return Result.failure(error.get());
+        var totalAmount = booking.getTotalAmount();
+        if (!booking.getStay().hasSamePricingAs(command.stay())) {
+            var quote = externalRoomService.quoteStay(command.stay().roomTypeId(), command.stay().ratePlanId(),
+                    command.stay().checkInDate(), command.stay().checkOutDate());
+            if (quote.isEmpty()) return Result.failure(BookingError.ROOM_TYPE_NOT_FOUND);
+            totalAmount = quote.get();
+        }
+        try {
+            booking.update(command.guest(), command.stay(), command.guestRequest(), totalAmount);
+        } catch (IllegalArgumentException exception) {
+            return Result.failure(BookingError.INVALID_INPUT);
+        }
         return Result.success(bookingRepository.save(booking));
     }
 
     @Override
-    public Result<Booking, ApplicationError> handle(UpdateBookingCommand command) {
-        var existing = bookingRepository.findById(command.bookingId());
-        if (existing.isEmpty())
-            return Result.failure(ApplicationError.notFound("Booking", String.valueOf(command.bookingId())));
-        var data = command.data();
-        if (!organizationsContextFacade.existsPropertyById(data.propertyId()))
-            return Result.failure(ApplicationError.notFound("Property", String.valueOf(data.propertyId())));
-        var wasInHouse = existing.get().isInHouse();
-        Booking booking;
-        try {
-            booking = existing.get().updateInformation(data.propertyId(), data.code(),
-                    BookingStatus.fromValue(data.status()), toGuest(data),
-                    new StayPeriod(data.checkInDate(), data.checkOutDate()), data.guests(), data.roomTypeId(),
-                    data.roomId(), data.ratePlanId(), data.totalAmount(), data.guestRequest(), toLifecycle(data));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("booking", e.getMessage()));
+    public Result<Booking, BookingError> handle(TransitionBookingCommand command) {
+        var found = bookingRepository.findById(command.bookingId());
+        if (found.isEmpty()) return Result.failure(BookingError.BOOKING_NOT_FOUND);
+        var booking = found.get();
+        if (command.expectedVersion() != null && command.expectedVersion() != booking.getVersion())
+            return Result.failure(BookingError.CONCURRENCY_CONFLICT);
+        if (command.operatorId() == null || command.operatorId() <= 0) return Result.failure(BookingError.INVALID_INPUT);
+        var today = propertyClock.today();
+        if (command.targetStatus() == null || !booking.allowedTransitions(today).contains(command.targetStatus()))
+            return Result.failure(BookingError.INVALID_STATUS_CHANGE);
+        var now = propertyClock.now();
+        switch (command.targetStatus()) {
+            case CONFIRMED -> booking.confirm(now, command.operatorId());
+            case CANCELLED -> {
+                if (command.cancellationReason() == null) return Result.failure(BookingError.CANCELLATION_REASON_REQUIRED);
+                if (command.cancellationReason() == CancellationReason.OTHER
+                        && (command.cancellationNote() == null || command.cancellationNote().isBlank()))
+                    return Result.failure(BookingError.CANCELLATION_NOTE_REQUIRED);
+                booking.cancel(command.cancellationReason(), command.cancellationNote(), now, command.operatorId());
+            }
+            case NO_SHOW -> booking.markNoShow(today, now, command.operatorId());
+            case PENDING -> {
+                // A restored booking holds its room again, so nobody else may have taken it meanwhile
+                if (bookingRepository.existsRoomHold(booking.getRoomId(), booking.getCheckInDate(), booking.getCheckOutDate(), booking.getId())
+                        || externalRoomService.isRoomOutOfOrder(booking.getRoomId(), booking.getCheckInDate(), booking.getCheckOutDate()))
+                    return Result.failure(BookingError.ROOM_UNAVAILABLE);
+                booking.restore(today);
+            }
+            default -> {
+                return Result.failure(BookingError.INVALID_STATUS_CHANGE);
+            }
         }
-        if (!wasInHouse && booking.isInHouse() && externalRoomsService.isRoomBlockedToday(booking.getRoomId()))
-            return Result.failure(ApplicationError.businessRuleViolation("room-available",
-                    "Room %d is blocked and cannot receive guests".formatted(booking.getRoomId())));
-        var conflict = findConflict(booking);
-        if (conflict.isPresent()) return Result.failure(conflict.get());
         return Result.success(bookingRepository.save(booking));
     }
 
-    @Override
-    public Result<Long, ApplicationError> handle(DeleteBookingCommand command) {
-        if (!bookingRepository.existsById(command.bookingId()))
-            return Result.failure(ApplicationError.notFound("Booking", String.valueOf(command.bookingId())));
-        bookingRepository.deleteById(command.bookingId());
-        return Result.success(command.bookingId());
+    private Optional<BookingError> validateBookability(Long propertyId, StayDetails stay, Booking currentBooking) {
+        if (stay == null) return Optional.of(BookingError.INVALID_INPUT);
+        var room = externalRoomService.fetchRoom(stay.roomId());
+        if (room.isEmpty() || !room.get().propertyId().equals(propertyId)) return Optional.of(BookingError.ROOM_NOT_FOUND);
+        var roomType = externalRoomService.fetchRoomType(stay.roomTypeId());
+        if (roomType.isEmpty() || !roomType.get().propertyId().equals(propertyId)) return Optional.of(BookingError.ROOM_TYPE_NOT_FOUND);
+        if (!roomType.get().active() && (currentBooking == null || !roomType.get().id().equals(currentBooking.getStay().roomTypeId())))
+            return Optional.of(BookingError.INACTIVE_ROOM_TYPE);
+        if (!room.get().roomTypeId().equals(roomType.get().id())) return Optional.of(BookingError.ROOM_NOT_IN_ROOM_TYPE);
+        var ratePlan = externalRoomService.fetchRatePlan(stay.ratePlanId());
+        if (ratePlan.isEmpty() || !ratePlan.get().propertyId().equals(propertyId)) return Optional.of(BookingError.RATE_PLAN_NOT_FOUND);
+        if (!ratePlan.get().active() && (currentBooking == null || !ratePlan.get().id().equals(currentBooking.getStay().ratePlanId())))
+            return Optional.of(BookingError.INACTIVE_RATE_PLAN);
+        if (!ratePlan.get().appliesTo(roomType.get().id())) return Optional.of(BookingError.RATE_PLAN_NOT_FOR_ROOM_TYPE);
+        if (stay.guests() > roomType.get().capacity()) return Optional.of(BookingError.OVER_CAPACITY);
+        if (bookingRepository.existsRoomHold(stay.roomId(), stay.checkInDate(), stay.checkOutDate(), currentBooking == null ? null : currentBooking.getId())
+                || externalRoomService.isRoomOutOfOrder(stay.roomId(), stay.checkInDate(), stay.checkOutDate()))
+            return Optional.of(BookingError.ROOM_UNAVAILABLE);
+        return Optional.empty();
     }
 
-    /** @return the conflict error when another active booking holds the room for an overlapping night */
-    private Optional<ApplicationError> findConflict(Booking booking) {
-        if (booking.getRoomId() == null || !booking.getStatus().isActive()) return Optional.empty();
-        return bookingRepository.findAllByRoomId(booking.getRoomId()).stream()
-                .filter(booking::conflictsWith)
-                .findFirst()
-                .map(other -> ApplicationError.conflict("Booking",
-                        "Room %d is already held by booking %s from %s to %s".formatted(
-                                booking.getRoomId(), other.getCode(),
-                                other.getStay().checkInDate(), other.getStay().checkOutDate())));
-    }
-
-    private static Guest toGuest(BookingData data) {
-        return new Guest(data.guestName(), data.guestEmail(), data.guestPhone(), data.preferredLanguage(),
-                data.guestDocumentType(), data.guestDocumentNumber());
-    }
-
-    private static BookingLifecycle toLifecycle(BookingData data) {
-        return new BookingLifecycle(data.confirmedAt(), data.confirmedBy(),
-                data.cancelledAt(), data.cancelledBy(), data.cancellationReason(), data.cancellationNote(),
-                data.noShowAt(), data.noShowBy(), data.checkedInAt(), data.checkedInBy(),
-                data.checkedOutAt(), data.checkedOutBy(), data.roomCondition(), data.departureNote());
-    }
 }
