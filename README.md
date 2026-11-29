@@ -23,7 +23,9 @@ and follows Domain-Driven Design with one package per bounded context.
 | `rooms` | Room types, rooms, rate plans, daily rates, status periods and the availability calendar |
 | `accesscontrol` | RFID credentials (guest key cards and staff credentials) and access events |
 | `bookings` | Bookings with their lifecycle (transitions, check-in, check-out) and payments |
-| `inventory` | Inventory items and storage locations |
+| `inventory` | Inventory items with their opening quantity, storage locations and internal stock transfers |
+| `overview` | Read-only figures of a property: revenue per room, occupancy, arrivals and rooms by status |
+| `communications` | Messages to the guest of a booking from templates in English and Spanish, recorded without sending emails |
 | `shared` | Result type, errors as Problem Details, i18n, OpenAPI, naming strategy and auditing |
 
 Each context is layered as `domain`, `application`, `infrastructure` and `interfaces`, the same
@@ -44,7 +46,47 @@ without a prefix start with `/api/v1`.
 | Rooms | `GET, POST /properties/{propertyId}/rooms`, `GET, POST /properties/{propertyId}/room-types`, `GET, POST /properties/{propertyId}/rate-plans`, `GET /properties/{propertyId}/daily-rates`, `GET /properties/{propertyId}/status-periods`, `GET /properties/{propertyId}/room-availability` (7-day calendar), `GET, PUT /rooms/{roomId}`, `PUT /rooms/{roomId}/status` (status over a range of days), `GET, PUT, DELETE /room-types/{roomTypeId}`, `GET, PUT /rate-plans/{ratePlanId}`, `PUT /rate-plans/{ratePlanId}/daily-rates` |
 | Access Control | `GET /properties/{propertyId}/rfid-credentials`, `POST /properties/{propertyId}/rfid-credentials/encode/guest-key-cards`, `POST /properties/{propertyId}/rfid-credentials/encode/staff-credential`, `GET /rfid-credentials/{credentialId}`, `POST /rfid-credentials/{credentialId}/revoke`, `POST /rfid-credentials/{credentialId}/replace`, `POST /access-events`, `GET /access-events/{accessEventId}`, `GET /properties/{propertyId}/access-events` |
 | Bookings | `GET, POST /properties/{propertyId}/bookings`, `GET, PUT /bookings/{bookingId}`, `POST /bookings/{bookingId}/transitions` (confirm, cancel, no-show or restore), `POST /bookings/{bookingId}/check-in`, `POST /bookings/{bookingId}/check-out`, `GET, POST /bookings/{bookingId}/payments`, `GET /properties/{propertyId}/payments` |
-| Inventory | `/inventory-items`, `/storage-locations` |
+| Inventory | `/inventory-items` (`openingQuantity` when creating), `/storage-locations`, `GET, POST /properties/{propertyId}/stock-transfers` |
+| Overview | `GET /properties/{propertyId}/overview?from=&to=` |
+| Communications | `GET, POST /bookings/{bookingId}/messages` |
+
+### Inventory: opening quantity and stock transfers
+
+- `POST /api/v1/inventory-items` accepts `openingQuantity` (and the optional `operator` who counted it). The
+  new item starts with that stock at its primary location and records one `opening-stock` adjustment.
+  Send it instead of `stocks` and `adjustments`.
+- `POST /api/v1/properties/{propertyId}/stock-transfers` moves stock of an item between two storage
+  locations of the property: `{"inventoryItemId", "fromLocationId", "toLocationId", "quantity", "note", "operator"}`.
+  The item records one adjustment out and one in with the `reference` of the transfer, in the same
+  transaction. A transfer never leaves negative stock: it answers `422 InsufficientStock`. The other
+  errors are `InventoryItemNotFound`, `StorageLocationNotFound`, `SameStorageLocation` and
+  `InvalidTransferQuantity`.
+- `GET /api/v1/properties/{propertyId}/stock-transfers` lists the transfers, the newest first, optionally
+  only those of one item with `?inventoryItemId=`.
+
+### Overview
+
+`GET /api/v1/properties/{propertyId}/overview?from=2026-11-01&to=2026-11-30` is read-only and computes,
+from the bookings, payments and rooms:
+
+| Field | Meaning |
+| --- | --- |
+| `revenue` | Payments received from `from` to `to`, in total and per room (`byRoom`), every room listed |
+| `occupancy` | Room nights sold over room nights available, in total and per day (`byDay`); cancelled bookings and no-shows do not count |
+| `arrivalsToday` | Bookings that arrive today and are pending, confirmed or already checked in |
+| `roomsByStatus` | Rooms of each status of the availability calendar today (`available`, `booked`, `occupied`, `needs-cleaning`, `blocked`, `out-of-service`) |
+
+Days follow the time zone of the properties (`America/Lima`, `app.time-zone`). Without dates the
+period is the last 7 days up to today, and a period covers at most 366 days (`400 InvalidPeriod`).
+
+### Communications
+
+`POST /api/v1/bookings/{bookingId}/messages` with `{"template": "booking-confirmation", "language": "es", "recordedBy": 4}`
+writes the template with the data of the booking, its property and its room, and records it with
+`status: recorded`. **No email is sent.** Without `language`, the message uses the preferred language
+of the booking. `booking-confirmation` needs a confirmed booking and `arrival-reminder` a pending or
+confirmed booking that has not arrived; otherwise the answer is `409 TemplateNotApplicable`.
+`GET /api/v1/bookings/{bookingId}/messages` lists the messages, the newest first.
 
 ### Authentication and demo accounts
 
