@@ -1,8 +1,6 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Outcome of an access attempt. */
+/** Whether the reader opened. */
 public enum AccessResult {
     GRANTED("granted"),
     DENIED("denied");
@@ -13,15 +11,15 @@ public enum AccessResult {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
     }
 
     public static AccessResult fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown accessResult: " + value));
+        if (value != null)
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(value.trim()) || candidate.name().equalsIgnoreCase(value.trim()))
+                    return candidate;
+        throw new IllegalArgumentException("'%s' is not a valid access result".formatted(value));
     }
 }

@@ -1,8 +1,6 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Areas a staff credential can open. */
+/** Areas that a staff credential opens, besides the main entrance and the elevator. */
 public enum StaffScope {
     SERVICE_AREAS("service-areas"),
     ALL_ROOMS("all-rooms"),
@@ -14,15 +12,15 @@ public enum StaffScope {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
     }
 
     public static StaffScope fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown staffScope: " + value));
+        if (value != null)
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(value.trim()) || candidate.name().equalsIgnoreCase(value.trim()))
+                    return candidate;
+        throw new IllegalArgumentException("'%s' is not a valid access scope".formatted(value));
     }
 }

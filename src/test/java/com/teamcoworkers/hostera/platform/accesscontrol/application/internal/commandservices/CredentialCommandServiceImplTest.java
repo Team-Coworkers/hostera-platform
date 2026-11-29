@@ -1,29 +1,30 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.application.internal.commandservices;
 
-import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.CreateCredentialCommand;
-import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.CredentialData;
-import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.RevokeBookingCredentialsCommand;
-import com.teamcoworkers.hostera.platform.accesscontrol.application.internal.outboundservices.acl.ExternalRoomsService;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.IssueGuestKeyCardsCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.IssueStaffCredentialCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.errors.CredentialError;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.internal.outboundservices.acl.ExternalStaffService;
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.aggregates.Credential;
-import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.Revocation;
-import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.RevocationReason;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.CardId;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.StaffScope;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.ValidityPeriod;
 import com.teamcoworkers.hostera.platform.accesscontrol.domain.repositories.CredentialRepository;
-import com.teamcoworkers.hostera.platform.bookings.interfaces.acl.BookingsContextFacade;
-import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
-import static com.teamcoworkers.hostera.platform.accesscontrol.CredentialFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -31,87 +32,63 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class CredentialCommandServiceImplTest {
+    private static final Instant NOW = Instant.parse("2026-12-01T15:00:00Z");
 
-    @Mock
-    private CredentialRepository credentialRepository;
+    @Mock private CredentialRepository credentialRepository;
+    @Mock private ExternalStaffService externalStaffService;
+    @Mock private PropertyClock propertyClock;
 
-    @Mock
-    private OrganizationsContextFacade organizationsContextFacade;
-
-    @Mock
-    private BookingsContextFacade bookingsContextFacade;
-
-    @Mock
-    private ExternalRoomsService externalRoomsService;
-
-    @InjectMocks
     private CredentialCommandServiceImpl service;
 
-    private static CredentialData guestCardData(Long roomId) {
-        return new CredentialData(1L, "8F2A", "guest-key-card", "Elena Ferrer", null, 3L, "BKG-1032", roomId, null,
-                FROM, UNTIL, FROM, "Demo operator", null, null, null, "");
+    @BeforeEach
+    void setUp() {
+        service = new CredentialCommandServiceImpl(credentialRepository, externalStaffService, propertyClock);
+        lenient().when(propertyClock.now()).thenReturn(NOW);
+        lenient().when(credentialRepository.save(any(Credential.class))).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
-    private static String errorCode(Result<?, ApplicationError> result) {
-        assertThat(result).isInstanceOf(Result.Failure.class);
-        return ((Result.Failure<?, ApplicationError>) result).error().code();
-    }
-
-    @Test
-    void issuesAKeyCardForTheRoomOfACheckedInBooking() {
-        when(organizationsContextFacade.existsPropertyById(1L)).thenReturn(true);
-        when(bookingsContextFacade.existsBookingById(3L)).thenReturn(true);
-        when(bookingsContextFacade.isGuestInHouse(3L, 1L, 6L)).thenReturn(true);
-        when(externalRoomsService.isRoomBlocked(1L, 6L)).thenReturn(false);
-        when(credentialRepository.save(any(Credential.class))).thenAnswer(call -> call.getArgument(0));
-
-        assertThat(service.handle(new CreateCredentialCommand(guestCardData(6L))).isSuccess()).isTrue();
+    private static IssueGuestKeyCardsCommand keyCards(String... cardIds) {
+        return new IssueGuestKeyCardsCommand(1L, 3L, "BKG-1032", 6L, "Elena Ferrer",
+                new ValidityPeriod(NOW, NOW.plus(Duration.ofDays(2))), List.of(cardIds).stream().map(CardId::new).toList(), 4L);
     }
 
     @Test
-    void refusesAKeyCardForARoomThatIsNotAssignedToTheCheckedInBooking() {
-        when(organizationsContextFacade.existsPropertyById(1L)).thenReturn(true);
-        when(bookingsContextFacade.existsBookingById(3L)).thenReturn(true);
-        when(bookingsContextFacade.isGuestInHouse(3L, 1L, 9L)).thenReturn(false);
+    void issuesOneKeyCardPerCard() {
+        var result = service.handle(keyCards("8F2A", "8F2B"));
 
-        var result = service.handle(new CreateCredentialCommand(guestCardData(9L)));
+        assertThat(((Result.Success<List<Credential>, CredentialError>) result).value()).hasSize(2);
+        verify(credentialRepository, times(2)).save(any(Credential.class));
+    }
 
-        assertThat(errorCode(result)).isEqualTo("BUSINESS_RULE_VIOLATION");
+    @Test
+    void aCardOfAUsableCredentialCannotBeEncodedAgain() {
+        var inUse = Credential.staffCredential(1L, 2L, "Andrés León", StaffScope.ALL_ROOMS, new ValidityPeriod(NOW.minusSeconds(60), null),
+                new CardId("8F2B"), 1L, NOW.minusSeconds(60));
+        when(credentialRepository.findAllByPropertyIdAndCardId(1L, new CardId("8F2A"))).thenReturn(List.of());
+        when(credentialRepository.findAllByPropertyIdAndCardId(1L, new CardId("8F2B"))).thenReturn(List.of(inUse));
+
+        assertThat(service.handle(keyCards("8F2A", "8F2B"))).isEqualTo(Result.failure(CredentialError.DUPLICATE_CARD_ID));
         verify(credentialRepository, never()).save(any());
     }
 
     @Test
-    void refusesAKeyCardForABlockedRoom() {
-        when(organizationsContextFacade.existsPropertyById(1L)).thenReturn(true);
-        when(bookingsContextFacade.existsBookingById(3L)).thenReturn(true);
-        when(bookingsContextFacade.isGuestInHouse(3L, 1L, 6L)).thenReturn(true);
-        when(externalRoomsService.isRoomBlocked(1L, 6L)).thenReturn(true);
+    void aStaffMemberHoldsOneUsableCredentialAtMost() {
+        var current = Credential.staffCredential(1L, 2L, "Andrés León", StaffScope.ALL_ROOMS, new ValidityPeriod(NOW.minusSeconds(60), null),
+                new CardId("A1C3"), 1L, NOW.minusSeconds(60));
+        when(externalStaffService.fetchStaffMemberName(2L, 1L)).thenReturn(Optional.of("Andrés León"));
+        when(credentialRepository.findAllByStaffMemberId(2L)).thenReturn(List.of(current));
 
-        assertThat(errorCode(service.handle(new CreateCredentialCommand(guestCardData(6L)))))
-                .isEqualTo("BUSINESS_RULE_VIOLATION");
+        var result = service.handle(new IssueStaffCredentialCommand(1L, 2L, StaffScope.ALL_AREAS, new ValidityPeriod(NOW, null),
+                new CardId("A1C4"), 1L));
+
+        assertThat(result).isEqualTo(Result.failure(CredentialError.STAFF_CREDENTIAL_EXISTS));
     }
 
     @Test
-    void reportsAMissingBooking() {
-        when(organizationsContextFacade.existsPropertyById(1L)).thenReturn(true);
-        when(bookingsContextFacade.existsBookingById(3L)).thenReturn(false);
+    void aStaffMemberOfAnotherPropertyIsNotFound() {
+        when(externalStaffService.fetchStaffMemberName(7L, 1L)).thenReturn(Optional.empty());
 
-        assertThat(errorCode(service.handle(new CreateCredentialCommand(guestCardData(6L)))))
-                .isEqualTo("BOOKING_NOT_FOUND");
-    }
-
-    @Test
-    void revokesOnlyTheKeyCardsThatWereStillValidWhenTheBookingCloses() {
-        var lost = new Revocation(DURING, "Demo operator", RevocationReason.LOST_CARD, "");
-        var lostCard = guestCard(7L, 16L, lost);
-        var activeCard = guestCard(8L, 16L, null);
-        when(credentialRepository.findAllByBookingId(12L)).thenReturn(List.of(lostCard, activeCard));
-
-        int revoked = service.handle(new RevokeBookingCredentialsCommand(12L, "checked-out", Instant.parse("2026-10-06T11:00:00Z")));
-
-        assertThat(revoked).isEqualTo(1);
-        assertThat(lostCard.getRevocation()).isEqualTo(lost);
-        assertThat(activeCard.getRevocation().revokedAt()).isEqualTo(Instant.parse("2026-10-06T11:00:00Z"));
-        verify(credentialRepository, times(1)).save(activeCard);
+        assertThat(service.handle(new IssueStaffCredentialCommand(1L, 7L, StaffScope.ALL_AREAS, new ValidityPeriod(NOW, null),
+                new CardId("A1C4"), 1L))).isEqualTo(Result.failure(CredentialError.STAFF_MEMBER_NOT_FOUND));
     }
 }

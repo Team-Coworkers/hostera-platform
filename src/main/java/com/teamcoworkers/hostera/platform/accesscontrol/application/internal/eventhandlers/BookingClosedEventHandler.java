@@ -1,14 +1,17 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.application.internal.eventhandlers;
 
-import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.RevokeBookingCredentialsCommand;
+import com.teamcoworkers.hostera.platform.accesscontrol.application.commands.EndGuestKeyCardsCommand;
 import com.teamcoworkers.hostera.platform.accesscontrol.application.commandservices.CredentialCommandService;
 import com.teamcoworkers.hostera.platform.bookings.domain.model.events.BookingClosedEvent;
+import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
-/** Revokes the key cards of a booking as soon as it is checked out or cancelled. */
+import java.util.List;
+
+/** Ends the key cards of a stay when its booking is checked out or cancelled, so they stop opening its room. */
 @Service
 public class BookingClosedEventHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(BookingClosedEventHandler.class);
@@ -21,8 +24,8 @@ public class BookingClosedEventHandler {
 
     @EventListener
     public void on(BookingClosedEvent event) {
-        int revoked = credentialCommandService.handle(
-                new RevokeBookingCredentialsCommand(event.bookingId(), event.status(), event.closedAt()));
-        if (revoked > 0) LOGGER.info("Revoked {} key cards of booking {} ({})", revoked, event.bookingId(), event.status());
+        if (credentialCommandService.handle(new EndGuestKeyCardsCommand(event.bookingId(), event.closedAt()))
+                instanceof Result.Success<?, ?>(var ended) && !((List<?>) ended).isEmpty())
+            LOGGER.info("Ended {} key cards of booking {} ({})", ((List<?>) ended).size(), event.bookingId(), event.status());
     }
 }

@@ -1,86 +1,87 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.aggregates;
 
-import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.*;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.AccessPoint;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.CardId;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.CredentialStatus;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.DenialReason;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.RevocationReason;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.StaffScope;
+import com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects.ValidityPeriod;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 
-import static com.teamcoworkers.hostera.platform.accesscontrol.CredentialFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CredentialTest {
+    private static final Instant NOW = Instant.parse("2026-12-01T15:00:00Z");
 
-    private static final Revocation LOST = new Revocation(DURING, "Demo operator", RevocationReason.LOST_CARD, "");
-
-    @Test
-    void derivesItsStatusFromItsValidityAndRevocation() {
-        var card = guestCard(1L, 6L, null);
-
-        assertThat(card.statusAt(Instant.parse("2026-10-01T00:00:00Z"))).isEqualTo(CredentialStatus.SCHEDULED);
-        assertThat(card.statusAt(DURING)).isEqualTo(CredentialStatus.ACTIVE);
-        assertThat(card.statusAt(UNTIL)).isEqualTo(CredentialStatus.EXPIRED);
-        assertThat(guestCard(1L, 6L, LOST).statusAt(DURING)).isEqualTo(CredentialStatus.LOST);
-        card.revoke(DURING, "Demo operator", RevocationReason.SECURITY_RISK, "");
-        assertThat(card.statusAt(DURING)).isEqualTo(CredentialStatus.REVOKED);
+    private static Credential keyCard() {
+        return Credential.guestKeyCard(1L, 3L, "BKG-1032", 6L, "Elena Ferrer",
+                new ValidityPeriod(NOW, NOW.plus(Duration.ofDays(2))), new CardId("8f2a"), 4L, NOW);
     }
 
     @Test
-    void aGuestKeyCardNeedsItsBookingAndRoom() {
-        assertThatThrownBy(() -> new Credential(1L, "8F2A", CredentialType.GUEST_KEY_CARD, "Elena Ferrer", null, 3L,
-                "BKG-1032", null, null, FROM, UNTIL, FROM, "Demo operator", null))
-                .isInstanceOf(IllegalArgumentException.class);
+    void aCardIdHasFourHexadecimalCharacters() {
+        assertThat(new CardId(" 8f2a ").value()).isEqualTo("8F2A");
+        assertThatThrownBy(() -> new CardId("8F2")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CardId("8G2A")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void rejectsAnEndBeforeTheStart() {
-        assertThatThrownBy(() -> new Credential(1L, "8F2A", CredentialType.GUEST_KEY_CARD, "Elena Ferrer", null, 3L,
-                "BKG-1032", 6L, null, UNTIL, FROM, FROM, "Demo operator", null))
-                .isInstanceOf(IllegalArgumentException.class);
+    void aGuestKeyCardOpensOnlyItsRoomBesidesTheCommonAreas() {
+        var card = keyCard();
+        var during = NOW.plus(Duration.ofHours(1));
+
+        assertThat(card.denialReasonAt(AccessPoint.ROOM_DOOR, 6L, during)).isEmpty();
+        assertThat(card.denialReasonAt(AccessPoint.ELEVATOR, null, during)).isEmpty();
+        assertThat(card.denialReasonAt(AccessPoint.ROOM_DOOR, 7L, during)).contains(DenialReason.OUTSIDE_SCOPE);
+        assertThat(card.denialReasonAt(AccessPoint.STORAGE_ROOM, null, during)).contains(DenialReason.OUTSIDE_SCOPE);
+        assertThat(card.denialReasonAt(AccessPoint.ROOM_DOOR, 6L, NOW.minusSeconds(1))).contains(DenialReason.NOT_ACTIVE_YET);
     }
 
     @Test
-    void staysRevokedWhenAnUpdateArrivesWithoutTheRevocation() {
-        var card = guestCard(1L, 6L, LOST);
+    void aServiceCredentialDoesNotOpenTheRooms() {
+        var credential = Credential.staffCredential(1L, 2L, "Andrés León", StaffScope.SERVICE_AREAS,
+                new ValidityPeriod(NOW, null), new CardId("A1C3"), 1L, NOW);
 
-        card.updateInformation(1L, "8F2A", CredentialType.GUEST_KEY_CARD, "Elena Ferrer", null, 3L, "BKG-1032", 6L,
-                null, FROM, Instant.parse("2026-10-06T10:00:00Z"), FROM, "Demo operator", null);
-
-        assertThat(card.getRevocation()).isEqualTo(LOST);
-        assertThat(card.revoke(DURING, "Hostera", RevocationReason.OTHER, "")).isFalse();
+        assertThat(credential.denialReasonAt(AccessPoint.SERVICE_CORRIDOR, null, NOW)).isEmpty();
+        assertThat(credential.denialReasonAt(AccessPoint.ROOM_DOOR, 6L, NOW)).contains(DenialReason.OUTSIDE_SCOPE);
     }
 
     @Test
-    void aGuestKeyCardOpensTheCommonAreasAndOnlyItsOwnRoom() {
-        var card = guestCard(1L, 6L, null);
+    void replacingACardRevokesItAndKeepsTheAccessOnTheNewCard() {
+        var card = keyCard();
+        var later = NOW.plus(Duration.ofHours(3));
 
-        assertThat(card.evaluateAccess(AccessPoint.MAIN_ENTRANCE, null, DURING)).isEqualTo(AccessDecision.granted());
-        assertThat(card.evaluateAccess(AccessPoint.ELEVATOR, null, DURING)).isEqualTo(AccessDecision.granted());
-        assertThat(card.evaluateAccess(AccessPoint.ROOM_DOOR, 6L, DURING)).isEqualTo(AccessDecision.granted());
-        assertThat(card.evaluateAccess(AccessPoint.ROOM_DOOR, 7L, DURING))
-                .isEqualTo(AccessDecision.denied(DenialReason.OUTSIDE_SCOPE));
-        assertThat(card.evaluateAccess(AccessPoint.SERVICE_CORRIDOR, null, DURING))
-                .isEqualTo(AccessDecision.denied(DenialReason.OUTSIDE_SCOPE));
+        var replacement = card.replaceWith(new CardId("8F2C"), 4L, later);
+
+        assertThat(card.statusAt(later)).isEqualTo(CredentialStatus.REVOKED);
+        assertThat(card.getRevocation().reason()).isEqualTo(RevocationReason.REPLACED);
+        assertThat(replacement.getRoomId()).isEqualTo(6L);
+        assertThat(replacement.getValidFrom()).isEqualTo(later);
+        assertThat(replacement.getValidUntil()).isEqualTo(card.getValidUntil());
+        assertThat(replacement.statusAt(later)).isEqualTo(CredentialStatus.ACTIVE);
     }
 
     @Test
-    void aCredentialThatIsNotActiveIsDenied() {
-        assertThat(guestCard(1L, 6L, LOST).evaluateAccess(AccessPoint.ROOM_DOOR, 6L, DURING))
-                .isEqualTo(AccessDecision.denied(DenialReason.REVOKED));
-        assertThat(guestCard(1L, 6L, null).evaluateAccess(AccessPoint.ROOM_DOOR, 6L, UNTIL))
-                .isEqualTo(AccessDecision.denied(DenialReason.EXPIRED));
-        assertThat(guestCard(1L, 6L, null).evaluateAccess(AccessPoint.ROOM_DOOR, 6L, Instant.parse("2026-10-01T00:00:00Z")))
-                .isEqualTo(AccessDecision.denied(DenialReason.NOT_ACTIVE_YET));
+    void anExpiredCredentialCannotBeRevokedAndTheOtherReasonNeedsANote() {
+        var card = keyCard();
+
+        assertThatThrownBy(() -> card.revoke(RevocationReason.LOST_CARD, null, 4L, NOW.plus(Duration.ofDays(3))))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> card.revoke(RevocationReason.OTHER, " ", 4L, NOW)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void aStaffCredentialOpensWhatItsScopeAllows() {
-        var service = staffCredential(15L, StaffScope.SERVICE_AREAS);
-        var rooms = staffCredential(16L, StaffScope.ALL_ROOMS);
+    void endingTheStayExpiresTheKeyCard() {
+        var card = keyCard();
+        var checkOut = NOW.plus(Duration.ofDays(1));
 
-        assertThat(service.evaluateAccess(AccessPoint.STORAGE_ROOM, null, DURING)).isEqualTo(AccessDecision.granted());
-        assertThat(service.evaluateAccess(AccessPoint.ROOM_DOOR, 6L, DURING))
-                .isEqualTo(AccessDecision.denied(DenialReason.OUTSIDE_SCOPE));
-        assertThat(rooms.evaluateAccess(AccessPoint.ROOM_DOOR, 6L, DURING)).isEqualTo(AccessDecision.granted());
+        assertThat(card.endAt(checkOut)).isTrue();
+        assertThat(card.statusAt(checkOut)).isEqualTo(CredentialStatus.EXPIRED);
+        assertThat(card.endAt(checkOut.plusSeconds(60))).isFalse();
     }
 }

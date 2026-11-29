@@ -1,14 +1,11 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Status of a credential at a moment, derived from its validity and its revocation. */
+/** Status of a credential at a moment: it is scheduled before its start and expired after its end. */
 public enum CredentialStatus {
-    ACTIVE("active"),
     SCHEDULED("scheduled"),
+    ACTIVE("active"),
     EXPIRED("expired"),
-    REVOKED("revoked"),
-    LOST("lost");
+    REVOKED("revoked");
 
     private final String value;
 
@@ -16,15 +13,7 @@ public enum CredentialStatus {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
-    }
-
-    public static CredentialStatus fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown credentialStatus: " + value));
     }
 }
