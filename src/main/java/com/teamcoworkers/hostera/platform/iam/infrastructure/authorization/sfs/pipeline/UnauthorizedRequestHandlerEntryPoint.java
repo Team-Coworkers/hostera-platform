@@ -30,7 +30,7 @@ public class UnauthorizedRequestHandlerEntryPoint implements AuthenticationEntry
         log.debug("Unauthorized request to {}: {}", request.getRequestURI(), authenticationException.getMessage());
         var problem = ProblemDetails.toProblemDetail(IamError.AUTHENTICATION_REQUIRED);
         var body = new LinkedHashMap<String, Object>();
-        body.put("type", problem.getType().toString());
+        body.put("type", problem.getType() == null ? "about:blank" : problem.getType().toString());
         body.put("title", problem.getTitle());
         body.put("status", problem.getStatus());
         body.put("detail", problem.getDetail());
