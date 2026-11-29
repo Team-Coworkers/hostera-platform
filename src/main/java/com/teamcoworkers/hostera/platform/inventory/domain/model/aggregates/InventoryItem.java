@@ -4,10 +4,13 @@ import com.teamcoworkers.hostera.platform.inventory.domain.model.entities.StockA
 import com.teamcoworkers.hostera.platform.inventory.domain.model.valueobjects.InventoryUnit;
 import com.teamcoworkers.hostera.platform.inventory.domain.model.valueobjects.Stock;
 import com.teamcoworkers.hostera.platform.inventory.domain.model.valueobjects.StockCondition;
+import com.teamcoworkers.hostera.platform.inventory.domain.model.valueobjects.StockOperation;
 import com.teamcoworkers.hostera.platform.shared.domain.model.aggregates.AbstractDomainAggregateRoot;
 import lombok.Getter;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -23,6 +26,11 @@ import java.util.List;
  */
 @Getter
 public class InventoryItem extends AbstractDomainAggregateRoot<InventoryItem> {
+    /** Reason of the stock that enters an item when it is created with an opening quantity. */
+    public static final String OPENING_REASON = "opening-stock";
+    /** Reason of the two adjustments of an internal transfer between storage locations. */
+    public static final String TRANSFER_REASON = "internal-transfer";
+
     private Long id;
     private Long propertyId;
     private String name;
@@ -99,6 +107,46 @@ public class InventoryItem extends AbstractDomainAggregateRoot<InventoryItem> {
         this.stocks = newStocks;
         this.adjustments = newAdjustments;
         return this;
+    }
+
+    /**
+     * Moves stock of the item from one storage location to another. The stock leaves the origin and
+     * enters the destination, and the item records one adjustment out and one in that share the
+     * reference of the transfer.
+     *
+     * @throws IllegalArgumentException when the locations are the same or the quantity is not valid
+     * @throws IllegalStateException    when the origin does not hold enough stock, so no stock is ever negative
+     */
+    public InventoryItem transferStock(String reference, Long fromLocationId, String fromLocationName, Long toLocationId,
+                                       String toLocationName, BigDecimal quantity, String note, Instant at, String operator) {
+        if (reference == null || reference.isBlank()) throw new IllegalArgumentException("The transfer reference is required");
+        if (fromLocationId == null || toLocationId == null)
+            throw new IllegalArgumentException("A transfer needs an origin and a destination location");
+        if (fromLocationId.equals(toLocationId))
+            throw new IllegalArgumentException("A transfer moves stock between two different storage locations");
+        if (quantity == null || quantity.signum() <= 0)
+            throw new IllegalArgumentException("The transferred quantity must be greater than zero");
+        if (unit.requiresWholeQuantities() && hasDecimals(quantity))
+            throw new IllegalArgumentException("An item counted in units is transferred in whole quantities");
+        if (quantityAt(fromLocationId).compareTo(quantity) < 0)
+            throw new IllegalStateException("The origin location does not hold enough stock of the item");
+        var newStocks = new ArrayList<Stock>();
+        var destinationFound = false;
+        for (var stock : stocks) {
+            if (stock.locationId().equals(fromLocationId))
+                newStocks.add(new Stock(fromLocationId, stock.quantity().subtract(quantity)));
+            else if (stock.locationId().equals(toLocationId)) {
+                newStocks.add(new Stock(toLocationId, stock.quantity().add(quantity)));
+                destinationFound = true;
+            } else newStocks.add(stock);
+        }
+        if (!destinationFound) newStocks.add(new Stock(toLocationId, quantity));
+        var newAdjustments = new ArrayList<>(adjustments);
+        newAdjustments.add(new StockAdjustment(reference + "-out", StockOperation.OUT, quantity, fromLocationId, fromLocationName,
+                TRANSFER_REASON, note, at, operator, reference));
+        newAdjustments.add(new StockAdjustment(reference + "-in", StockOperation.IN, quantity, toLocationId, toLocationName,
+                TRANSFER_REASON, note, at, operator, reference));
+        return replaceStock(newStocks, newAdjustments);
     }
 
     /** @return the stock of the item in all its storage locations */

@@ -15,6 +15,7 @@ import com.teamcoworkers.hostera.platform.inventory.domain.model.valueobjects.St
 import com.teamcoworkers.hostera.platform.inventory.domain.repositories.InventoryItemRepository;
 import com.teamcoworkers.hostera.platform.inventory.domain.repositories.StorageLocationRepository;
 import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
+import com.teamcoworkers.hostera.platform.shared.application.internal.outboundservices.PropertyClock;
 import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.springframework.stereotype.Service;
@@ -24,6 +25,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -31,13 +33,15 @@ public class InventoryItemCommandServiceImpl implements InventoryItemCommandServ
     private final InventoryItemRepository inventoryItemRepository;
     private final StorageLocationRepository storageLocationRepository;
     private final OrganizationsContextFacade organizationsContextFacade;
+    private final PropertyClock propertyClock;
 
     public InventoryItemCommandServiceImpl(InventoryItemRepository inventoryItemRepository,
                                            StorageLocationRepository storageLocationRepository,
-                                           OrganizationsContextFacade organizationsContextFacade) {
+                                           OrganizationsContextFacade organizationsContextFacade, PropertyClock propertyClock) {
         this.inventoryItemRepository = inventoryItemRepository;
         this.storageLocationRepository = storageLocationRepository;
         this.organizationsContextFacade = organizationsContextFacade;
+        this.propertyClock = propertyClock;
     }
 
     @Override
@@ -47,9 +51,18 @@ public class InventoryItemCommandServiceImpl implements InventoryItemCommandServ
         if (command.code() != null && inventoryItemRepository.existsByPropertyIdAndCode(command.propertyId(), command.code().trim()))
             return Result.failure(ApplicationError.conflict("Inventory_Item", "Code '%s' already exists in the property".formatted(command.code())));
         try {
+            var stocks = toStocks(command.stocks());
+            var adjustments = toAdjustments(command.adjustments());
+            if (command.openingQuantity() != null && command.openingQuantity().signum() > 0) {
+                if (!stocks.isEmpty() || !adjustments.isEmpty())
+                    return Result.failure(ApplicationError.validationError("inventoryItem",
+                            "Send either the opening quantity or the stocks and adjustments of the item"));
+                stocks = List.of(new Stock(command.primaryLocationId(), command.openingQuantity()));
+                adjustments = List.of(openingAdjustment(command));
+            }
             var inventoryItem = new InventoryItem(command.propertyId(), command.name(), command.code(), command.category(),
                     InventoryUnit.fromValue(command.unit()), command.primaryLocationId(), command.lowStockThreshold(),
-                    toStocks(command.stocks()), toAdjustments(command.adjustments()));
+                    stocks, adjustments);
             var locationError = findLocationError(inventoryItem);
             if (locationError.isPresent()) return Result.failure(locationError.get());
             return Result.success(inventoryItemRepository.save(inventoryItem));
@@ -94,6 +107,13 @@ public class InventoryItemCommandServiceImpl implements InventoryItemCommandServ
                     "Record the stock that goes out before deleting the item"));
         inventoryItemRepository.deleteById(command.inventoryItemId());
         return Result.success(command.inventoryItemId());
+    }
+
+    /** The opening quantity enters the primary location of the new item as one recorded adjustment. */
+    private StockAdjustment openingAdjustment(CreateInventoryItemCommand command) {
+        var locationName = storageLocationRepository.findById(command.primaryLocationId()).map(StorageLocation::getName).orElse("");
+        return new StockAdjustment("opening-" + UUID.randomUUID(), StockOperation.IN, command.openingQuantity(),
+                command.primaryLocationId(), locationName, InventoryItem.OPENING_REASON, "", propertyClock.now(), command.operator(), null);
     }
 
     /** The primary location and the locations of the stocks belong to the property of the item. */

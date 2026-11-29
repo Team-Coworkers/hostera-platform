@@ -31,7 +31,8 @@ public final class InventoryItemResourceFromEntityAssembler {
     public static CreateInventoryItemCommand toCreateCommand(SaveInventoryItemResource resource) {
         return new CreateInventoryItemCommand(resource.propertyId(), resource.name(), resource.code(), resource.category(),
                 resource.unit(), resource.primaryLocationId(), resource.lowStockThreshold(),
-                toStockItems(resource.stocks()), toAdjustmentItems(resource.adjustments()));
+                toStockItems(resource.stocks()), toAdjustmentItems(resource.adjustments()), resource.openingQuantity(),
+                resource.operator());
     }
 
     public static UpdateInventoryItemCommand toUpdateCommand(Long inventoryItemId, SaveInventoryItemResource resource) {
