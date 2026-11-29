@@ -10,39 +10,47 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class StatusPeriodTest {
+    private static final LocalDate DAY = LocalDate.of(2026, 12, 1);
 
-    @Test
-    void rejectsAnEndDateBeforeTheStartDate() {
-        assertThatThrownBy(() -> DateRange.of("2026-10-11", "2026-10-10")).isInstanceOf(IllegalArgumentException.class);
+    private static StatusPeriod period(int from, int to) {
+        return new StatusPeriod(1L, 5L, OperationalStatus.OUT_OF_SERVICE, new DateRange(DAY.plusDays(from), DAY.plusDays(to)), "Renovation");
     }
 
     @Test
-    void acceptsAPeriodOfOneDay() {
-        var period = DateRange.of("2026-10-10", "2026-10-10");
-        assertThat(period.covers(LocalDate.of(2026, 10, 10))).isTrue();
-        assertThat(period.covers(LocalDate.of(2026, 10, 11))).isFalse();
+    void releasingTheMiddleDaysSplitsThePeriod() {
+        var period = period(0, 9);
+
+        var remainder = period.releaseDays(DAY.plusDays(3), DAY.plusDays(5));
+
+        assertThat(period.getStartDate()).isEqualTo(DAY);
+        assertThat(period.getEndDate()).isEqualTo(DAY.plusDays(2));
+        assertThat(remainder).hasValueSatisfying(after -> {
+            assertThat(after.getStartDate()).isEqualTo(DAY.plusDays(6));
+            assertThat(after.getEndDate()).isEqualTo(DAY.plusDays(9));
+            assertThat(after.getReason()).isEqualTo("Renovation");
+        });
     }
 
     @Test
-    void rejectsADateThatIsNotACalendarDay() {
-        assertThatThrownBy(() -> DateRange.of("10/10/2026", "2026-10-11")).isInstanceOf(IllegalArgumentException.class);
+    void releasingTheFirstDaysTrimsTheStart() {
+        var period = period(0, 9);
+
+        assertThat(period.releaseDays(DAY.minusDays(2), DAY.plusDays(1))).isEmpty();
+        assertThat(period.getStartDate()).isEqualTo(DAY.plusDays(2));
+        assertThat(period.getEndDate()).isEqualTo(DAY.plusDays(9));
     }
 
     @Test
-    void aBlockedPeriodPreventsBookingButACleaningPeriodDoesNot() {
-        var period = DateRange.of("2026-10-10", "2026-10-11");
-        var blocked = new StatusPeriod(1L, 12L, OperationalStatus.BLOCKED, period, "Held for a corporate group");
-        var cleaning = new StatusPeriod(1L, 12L, OperationalStatus.NEEDS_CLEANING, period, "Deep cleaning after checkout");
+    void aPeriodInsideTheRangeIsRemovedInsteadOfTrimmed() {
+        var period = period(2, 4);
 
-        assertThat(blocked.preventsBookingOn(LocalDate.of(2026, 10, 10))).isTrue();
-        assertThat(blocked.preventsBookingOn(LocalDate.of(2026, 10, 12))).isFalse();
-        assertThat(cleaning.preventsBookingOn(LocalDate.of(2026, 10, 10))).isFalse();
+        assertThat(period.isWithin(DAY, DAY.plusDays(5))).isTrue();
+        assertThatThrownBy(() -> period.releaseDays(DAY, DAY.plusDays(5))).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
-    void rejectsABlankReason() {
-        var period = DateRange.of("2026-10-10", "2026-10-11");
-        assertThatThrownBy(() -> new StatusPeriod(1L, 12L, OperationalStatus.BLOCKED, period, " "))
-                .isInstanceOf(IllegalArgumentException.class);
+    void onlyARoomThatNeedsCleaningCanStillBeBooked() {
+        assertThat(period(0, 0).preventsBooking()).isTrue();
+        assertThat(new StatusPeriod(1L, 5L, OperationalStatus.NEEDS_CLEANING, new DateRange(DAY, DAY), "Cleaning").preventsBooking()).isFalse();
     }
 }

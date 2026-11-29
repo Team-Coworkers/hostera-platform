@@ -20,6 +20,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import com.teamcoworkers.hostera.platform.organizations.application.errors.OrganizationsError;
+import com.teamcoworkers.hostera.platform.shared.infrastructure.authorization.PropertyAccessPolicy;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ProblemDetails;
 import java.util.List;
 
 import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
@@ -31,17 +34,24 @@ public class StaffMembersController {
     private final StaffMemberCommandService commandService;
     private final StaffMemberQueryService queryService;
 
-    public StaffMembersController(StaffMemberCommandService commandService, StaffMemberQueryService queryService) {
+    private final PropertyAccessPolicy propertyAccessPolicy;
+
+    public StaffMembersController(StaffMemberCommandService commandService, StaffMemberQueryService queryService,
+                                  PropertyAccessPolicy propertyAccessPolicy) {
         this.commandService = commandService;
         this.queryService = queryService;
+        this.propertyAccessPolicy = propertyAccessPolicy;
     }
 
     @GetMapping
     @Operation(summary = "List the staff members", description = "Returns every staff member, optionally filtered by propertyId.")
     @ApiResponse(responseCode = "200", description = "Staff members retrieved")
-    public ResponseEntity<List<StaffMemberResource>> getAll(
+    public ResponseEntity<?> getAll(
             @RequestParam(required = false) @Parameter(description = "Property where the staff members work", example = "1") Long propertyId) {
+        if (propertyId != null && !propertyAccessPolicy.canAccessProperty(propertyId))
+            return ProblemDetails.toResponse(OrganizationsError.PROPERTY_NOT_FOUND);
         var items = queryService.handle(new GetAllStaffMembersQuery(propertyId)).stream()
+                .filter(member -> propertyAccessPolicy.canAccessProperty(member.getPropertyId()))
                 .map(StaffMemberResourceFromEntityAssembler::toResourceFromEntity).toList();
         return ResponseEntity.ok(items);
     }
@@ -51,11 +61,12 @@ public class StaffMembersController {
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Staff member found"),
             @ApiResponse(responseCode = "404", description = "Staff member not found")})
-    public ResponseEntity<StaffMemberResource> getById(@PathVariable Long staffMemberId) {
+    public ResponseEntity<?> getById(@PathVariable Long staffMemberId) {
         return queryService.handle(new GetStaffMemberByIdQuery(staffMemberId))
                 .map(StaffMemberResourceFromEntityAssembler::toResourceFromEntity)
                 .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .<ResponseEntity<?>>map(resource -> resource)
+                .orElseGet(() -> ProblemDetails.toResponse(OrganizationsError.STAFF_MEMBER_NOT_FOUND));
     }
 
     @PostMapping
@@ -65,6 +76,8 @@ public class StaffMembersController {
             @ApiResponse(responseCode = "400", description = "Invalid data"),
             @ApiResponse(responseCode = "409", description = "Conflict with an existing staff member")})
     public ResponseEntity<?> create(@Valid @RequestBody SaveStaffMemberResource resource) {
+        if (!propertyAccessPolicy.canAccessProperty(resource.propertyId()))
+            return ProblemDetails.toResponse(OrganizationsError.PROPERTY_NOT_FOUND);
         var result = commandService.handle(StaffMemberResourceFromEntityAssembler.toCreateCommand(resource));
         return ResponseEntityAssembler.toResponseEntityFromResult(result, StaffMemberResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.CREATED);
     }
@@ -76,6 +89,8 @@ public class StaffMembersController {
             @ApiResponse(responseCode = "400", description = "Invalid data"),
             @ApiResponse(responseCode = "404", description = "Staff member not found")})
     public ResponseEntity<?> update(@PathVariable Long staffMemberId, @Valid @RequestBody SaveStaffMemberResource resource) {
+        if (!propertyAccessPolicy.canAccessProperty(resource.propertyId()))
+            return ProblemDetails.toResponse(OrganizationsError.PROPERTY_NOT_FOUND);
         var result = commandService.handle(StaffMemberResourceFromEntityAssembler.toUpdateCommand(staffMemberId, resource));
         return ResponseEntityAssembler.toResponseEntityFromResult(result, StaffMemberResourceFromEntityAssembler::toResourceFromEntity, HttpStatus.OK);
     }

@@ -2,25 +2,13 @@ package com.teamcoworkers.hostera.platform.iam.interfaces.rest.resources;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
-/**
- * Resource returned after successful authentication.
- *
- * <p>Contains the authenticated user identifier, username, and the bearer token to be used in
- * subsequent API calls.</p>
- */
-@Schema(
-    name = "AuthenticatedUserResponse",
-    description = "Authenticated user information with JWT token",
-    example = "{\"id\": 1, \"username\": \"john.doe\", \"token\": \"eyJhbGciOiJIUzI1NiIs...\"}"
-)
+/** The user who signed in, with the bearer token for the next requests. */
+@Schema(name = "AuthenticatedUserResponse", description = "Signed-in user with its JWT bearer token")
 public record AuthenticatedUserResource(
-    @Schema(description = "User unique identifier", example = "1")
-    Long id,
-
-    @Schema(description = "User username", example = "john.doe")
-    String username,
-
-    @Schema(description = "JWT Bearer token for authentication", example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...")
-    String token
-) {
+        @Schema(example = "1") Long id,
+        @Schema(example = "demo.hostera") String username,
+        @Schema(example = "Lucía Martín") String fullName,
+        @Schema(example = "OperationsManager", allowableValues = {"OperationsManager", "Operator"}) String role,
+        @Schema(example = "1") Long organizationId,
+        @Schema(example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...") String token) {
 }

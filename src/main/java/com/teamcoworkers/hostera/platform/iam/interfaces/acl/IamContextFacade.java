@@ -1,22 +1,17 @@
 package com.teamcoworkers.hostera.platform.iam.interfaces.acl;
 
-import com.teamcoworkers.hostera.platform.iam.application.commandservices.UserCommandService;
-import com.teamcoworkers.hostera.platform.iam.application.queryservices.UserQueryService;
 import com.teamcoworkers.hostera.platform.iam.application.commands.SignUpCommand;
-import com.teamcoworkers.hostera.platform.iam.domain.model.entities.Role;
+import com.teamcoworkers.hostera.platform.iam.application.commands.UpdateUserProfileCommand;
+import com.teamcoworkers.hostera.platform.iam.application.commandservices.UserCommandService;
 import com.teamcoworkers.hostera.platform.iam.application.queries.GetUserByIdQuery;
 import com.teamcoworkers.hostera.platform.iam.application.queries.GetUserByUsernameQuery;
-import org.apache.logging.log4j.util.Strings;
+import com.teamcoworkers.hostera.platform.iam.application.queryservices.UserQueryService;
+import com.teamcoworkers.hostera.platform.iam.domain.model.valueobjects.UserRole;
+import com.teamcoworkers.hostera.platform.shared.application.result.Result;
+import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.List;
-
-/**
- * ACL facade that exposes IAM bounded context capabilities to other contexts.
- *
- * <p>Provides a simplified integration surface for creating users and querying identity data
- * without leaking IAM internal model details.</p>
- */
+/** Anti-corruption layer facade that other bounded contexts use to reach the IAM users. */
+@Service
 public class IamContextFacade {
     private final UserCommandService userCommandService;
     private final UserQueryService userQueryService;
@@ -26,64 +21,32 @@ public class IamContextFacade {
         this.userQueryService = userQueryService;
     }
 
-    /**
-     * Creates a new user assigning the default role.
-     *
-     * @param username username to register
-     * @param password raw password
-     * @return created user identifier, or {@code 0L} when creation fails
-     */
-    public Long createUser(String username, String password) {
-        var signUpCommand = new SignUpCommand(username, password, List.of(Role.getDefaultRole()));
-        var result = userCommandService.handle(signUpCommand);
-        if (result instanceof com.teamcoworkers.hostera.platform.shared.application.result.Result.Success(var user)) {
-            return user.getId();
-        }
-        return 0L;
+    /** @return the id of the user that starts a new organization, or 0 when it could not be created */
+    public Long createUser(String username, String password, String fullName) {
+        return idOf(userCommandService.handle(new SignUpCommand(username, password, fullName)));
     }
 
-    /**
-     * Creates a new user with explicit role names.
-     *
-     * @param username username to register
-     * @param password raw password
-     * @param roleNames role names to assign; unknown names are ignored
-     * @return created user identifier, or {@code 0L} when creation fails
-     */
-    public Long createUser(String username, String password, List<String> roleNames) {
-        var roles = roleNames != null ? roleNames.stream().map(Role::toRoleFromName).toList() : new ArrayList<Role>();
-        var signUpCommand = new SignUpCommand(username, password, roles);
-        var result = userCommandService.handle(signUpCommand);
-        if (result instanceof com.teamcoworkers.hostera.platform.shared.application.result.Result.Success(var user)) {
-            return user.getId();
-        }
-        return 0L;
+    /** @return the id of the user created in the given organization, or 0 when it could not be created */
+    public Long createUser(String username, String password, String fullName, UserRole role, Long organizationId) {
+        return idOf(userCommandService.handle(new SignUpCommand(username, password, fullName, organizationId, role)));
     }
 
-    /**
-     * Fetches the identifier for a username.
-     *
-     * @param username username to search
-     * @return user identifier, or {@code 0L} when user is not found
-     */
+    /** @return whether the profile of the user was changed */
+    public boolean updateUserProfile(Long userId, String fullName, UserRole role) {
+        return userCommandService.handle(new UpdateUserProfileCommand(userId, fullName, role)).isSuccess();
+    }
+
+    /** @return the id of the user, or 0 when no user has the username */
     public Long fetchUserIdByUsername(String username) {
-        var getUserByUsernameQuery = new GetUserByUsernameQuery(username);
-        var result = userQueryService.handle(getUserByUsernameQuery);
-        if (result.isEmpty()) return 0L;
-        return result.get().getId();
+        return userQueryService.handle(new GetUserByUsernameQuery(username)).map(user -> user.getId()).orElse(0L);
     }
 
-    /**
-     * Fetches the username for a user identifier.
-     *
-     * @param userId user identifier
-     * @return username, or an empty string when user is not found
-     */
+    /** @return the username of the user, or an empty text when the user does not exist */
     public String fetchUsernameByUserId(Long userId) {
-        var getUserByIdQuery = new GetUserByIdQuery(userId);
-        var result = userQueryService.handle(getUserByIdQuery);
-        if (result.isEmpty()) return Strings.EMPTY;
-        return result.get().getUsername();
+        return userQueryService.handle(new GetUserByIdQuery(userId)).map(user -> user.getUsername()).orElse("");
     }
 
+    private static Long idOf(Result<? extends com.teamcoworkers.hostera.platform.iam.domain.model.aggregates.User, ?> result) {
+        return result instanceof Result.Success<?, ?>(var user) ? ((com.teamcoworkers.hostera.platform.iam.domain.model.aggregates.User) user).getId() : 0L;
+    }
 }

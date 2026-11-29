@@ -5,12 +5,12 @@ import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomTypeRepo
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.assemblers.RoomTypePersistenceAssembler;
 import com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.repositories.RoomTypePersistenceRepository;
 import com.teamcoworkers.hostera.platform.shared.infrastructure.events.DomainEventPublisher;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
 
+/** Repository adapter that bridges the RoomType domain repository with Spring Data JPA. */
 @Repository
 public class RoomTypeRepositoryImpl implements RoomTypeRepository {
     private final RoomTypePersistenceRepository persistenceRepository;
@@ -21,20 +21,30 @@ public class RoomTypeRepositoryImpl implements RoomTypeRepository {
         this.domainEventPublisher = domainEventPublisher;
     }
 
-    @Override
-    public Optional<RoomType> findById(Long id) {
-        return persistenceRepository.findById(id).map(RoomTypePersistenceAssembler::toDomainFromPersistence);
+    private static RoomType toDomain(com.teamcoworkers.hostera.platform.rooms.infrastructure.persistence.jpa.entities.RoomTypePersistenceEntity entity) {
+        return RoomTypePersistenceAssembler.toDomainFromPersistence(entity);
     }
 
     @Override
-    public List<RoomType> findAll() {
-        return persistenceRepository.findAll(Sort.by("id")).stream().map(RoomTypePersistenceAssembler::toDomainFromPersistence).toList();
+    public RoomType save(RoomType aggregate) {
+        var saved = persistenceRepository.save(RoomTypePersistenceAssembler.toPersistenceFromDomain(aggregate));
+        domainEventPublisher.publishAndClearEvents(aggregate);
+        return toDomain(saved);
+    }
+
+    @Override
+    public long count() {
+        return persistenceRepository.count();
+    }
+
+    @Override
+    public Optional<RoomType> findById(Long id) {
+        return persistenceRepository.findById(id).map(RoomTypeRepositoryImpl::toDomain);
     }
 
     @Override
     public List<RoomType> findAllByPropertyId(Long propertyId) {
-        return persistenceRepository.findAllByPropertyIdOrderByIdAsc(propertyId).stream()
-                .map(RoomTypePersistenceAssembler::toDomainFromPersistence).toList();
+        return persistenceRepository.findAllByPropertyIdOrderByIdAsc(propertyId).stream().map(RoomTypeRepositoryImpl::toDomain).toList();
     }
 
     @Override
@@ -43,29 +53,14 @@ public class RoomTypeRepositoryImpl implements RoomTypeRepository {
     }
 
     @Override
-    public boolean existsByPropertyIdAndName(Long propertyId, String name) {
-        return persistenceRepository.existsByPropertyIdAndNameIgnoreCase(propertyId, name);
-    }
-
-    @Override
-    public boolean existsByPropertyIdAndNameAndIdIsNot(Long propertyId, String name, Long id) {
-        return persistenceRepository.existsByPropertyIdAndNameIgnoreCaseAndIdIsNot(propertyId, name, id);
-    }
-
-    @Override
-    public RoomType save(RoomType roomType) {
-        var saved = persistenceRepository.save(RoomTypePersistenceAssembler.toPersistenceFromDomain(roomType));
-        domainEventPublisher.publishAndClearEvents(roomType);
-        return RoomTypePersistenceAssembler.toDomainFromPersistence(saved);
+    public boolean existsByPropertyIdAndNameAndIdIsNot(Long propertyId, String name, Long excludedRoomTypeId) {
+        return excludedRoomTypeId == null
+                ? persistenceRepository.existsByPropertyIdAndNameIgnoreCase(propertyId, name)
+                : persistenceRepository.existsByPropertyIdAndNameIgnoreCaseAndIdIsNot(propertyId, name, excludedRoomTypeId);
     }
 
     @Override
     public void deleteById(Long id) {
         persistenceRepository.deleteById(id);
-    }
-
-    @Override
-    public long count() {
-        return persistenceRepository.count();
     }
 }

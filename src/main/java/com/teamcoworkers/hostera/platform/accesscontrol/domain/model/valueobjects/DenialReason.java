@@ -1,13 +1,11 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Why an access attempt was denied. */
+/** Why a reader did not open. */
 public enum DenialReason {
-    REVOKED("revoked"),
+    OUTSIDE_SCOPE("outside-scope"),
     NOT_ACTIVE_YET("not-active-yet"),
     EXPIRED("expired"),
-    OUTSIDE_SCOPE("outside-scope");
+    REVOKED("revoked");
 
     private final String value;
 
@@ -15,15 +13,15 @@ public enum DenialReason {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
     }
 
     public static DenialReason fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown denialReason: " + value));
+        if (value != null)
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(value.trim()) || candidate.name().equalsIgnoreCase(value.trim()))
+                    return candidate;
+        throw new IllegalArgumentException("'%s' is not a valid denial reason".formatted(value));
     }
 }

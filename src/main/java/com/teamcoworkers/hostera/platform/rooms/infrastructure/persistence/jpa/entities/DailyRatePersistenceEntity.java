@@ -11,6 +11,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
+/** JPA persistence model of daily rates. */
 @Entity
 @Table(name = "daily_rates")
 @Getter

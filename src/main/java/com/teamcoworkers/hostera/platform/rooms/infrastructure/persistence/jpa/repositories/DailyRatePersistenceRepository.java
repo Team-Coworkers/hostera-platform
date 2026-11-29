@@ -9,8 +9,8 @@ import java.util.List;
 
 @Repository
 public interface DailyRatePersistenceRepository extends JpaRepository<DailyRatePersistenceEntity, Long> {
-    List<DailyRatePersistenceEntity> findAllByPropertyIdOrderByIdAsc(Long propertyId);
-    boolean existsByRatePlanIdAndRoomTypeIdAndRateDate(Long ratePlanId, Long roomTypeId, LocalDate rateDate);
-    boolean existsByRatePlanIdAndRoomTypeIdAndRateDateAndIdIsNot(Long ratePlanId, Long roomTypeId, LocalDate rateDate, Long id);
-    boolean existsByRatePlanId(Long ratePlanId);
+    List<DailyRatePersistenceEntity> findAllByPropertyIdOrderByRateDateAscIdAsc(Long propertyId);
+    List<DailyRatePersistenceEntity> findAllByPropertyIdAndRateDateBetweenOrderByRateDateAscIdAsc(Long propertyId, LocalDate startDate, LocalDate endDate);
+    List<DailyRatePersistenceEntity> findAllByRatePlanIdAndRoomTypeIdAndRateDateBetweenOrderByRateDateAsc(Long ratePlanId, Long roomTypeId, LocalDate startDate, LocalDate endDate);
+    List<DailyRatePersistenceEntity> findAllByRoomTypeId(Long roomTypeId);
 }

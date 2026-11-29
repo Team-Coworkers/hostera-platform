@@ -1,128 +1,103 @@
 package com.teamcoworkers.hostera.platform.shared.interfaces.rest;
 
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
-import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ProblemDetailFromApplicationErrorAssembler;
-import org.jspecify.annotations.NullMarked;
-import org.springframework.context.i18n.LocaleContextHolder;
+import com.teamcoworkers.hostera.platform.shared.interfaces.rest.transform.ProblemDetails;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-import java.net.URI;
-import java.text.MessageFormat;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.MissingResourceException;
-import java.util.ResourceBundle;
 
 /**
- * Global exception handler for REST API.
- * Provides centralized exception handling for the entire application,
- * ensuring all unhandled exceptions are translated to consistent
- * RFC 9457 ProblemDetail HTTP responses.
+ * Answers the requests that the REST layer cannot bind or validate with the same problem details as
+ * the business rules of the bounded contexts: {@code 400} with the {@code InvalidInput} title and, for
+ * invalid fields, an {@code errors} map with the messages of each field.
  */
 @RestControllerAdvice
-@NullMarked
 public class GlobalExceptionHandler {
-    private static final String MESSAGES_BASENAME = "messages";
+    private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
-    /**
-     * Handles validation exceptions from Spring's request body validation.
-     * Maps validation failure to a standardized RFC 9457 ProblemDetail response.
-     *
-     * @param ex the validation exception from @Valid binding
-     * @return error response with BAD_REQUEST status and detailed invalid parameters
-     */
+    /** A client that accepts none of the formats of the endpoint gets 406 without a body, since no format fits it. */
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<Void> handleNotAcceptable(org.springframework.web.HttpMediaTypeNotAcceptableException exception) {
+        return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_ACCEPTABLE).build();
+    }
+
+    @ExceptionHandler(ContextErrorException.class)
+    public ResponseEntity<ProblemDetail> handleContextError(ContextErrorException exception) {
+        return ProblemDetails.toResponse(exception.error());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ProblemDetail> handleMethodArgumentNotValid(MethodArgumentNotValidException ex) {
-        var fieldErrors = ex.getBindingResult().getFieldErrors();
-        var validationPrefix = resolveMessageOrDefault("validation.field.prefix", "Field");
-        var errorDetails = fieldErrors.isEmpty()
-                ? resolveMessageOrDefault("validation.request.failed", "Request validation failed")
-                : fieldErrors.stream()
-                        .map(error -> "%s %s: %s".formatted(
-                                validationPrefix,
-                                error.getField(),
-                                error.getDefaultMessage()
-                        ))
-                        .reduce((a, b) -> a + "; " + b)
-                        .orElse(resolveMessageOrDefault("validation.request.failed", "Request validation failed"));
-
-        var invalidParams = fieldErrors.stream()
-                .map(err -> Map.of(
-                        "field", err.getField(),
-                        "message", err.getDefaultMessage() != null ? err.getDefaultMessage() : "Invalid value"
-                ))
-                .toList();
-
-        var applicationError = ApplicationError.validationError("request-body", errorDetails);
-        var problemDetail = ProblemDetailFromApplicationErrorAssembler.toProblemDetailFromApplicationError(applicationError);
-        if (!invalidParams.isEmpty()) {
-            problemDetail.setProperty("invalidParams", invalidParams);
-        }
-
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(problemDetail);
+    public ResponseEntity<ProblemDetail> handleMethodArgumentNotValid(MethodArgumentNotValidException exception) {
+        Map<String, List<String>> errors = new LinkedHashMap<>();
+        exception.getBindingResult().getFieldErrors().forEach(error -> errors
+                .computeIfAbsent(error.getField(), field -> new ArrayList<>())
+                .add(error.getDefaultMessage() == null ? "Invalid value" : error.getDefaultMessage()));
+        exception.getBindingResult().getGlobalErrors().forEach(error -> errors
+                .computeIfAbsent(error.getObjectName(), field -> new ArrayList<>())
+                .add(error.getDefaultMessage() == null ? "Invalid value" : error.getDefaultMessage()));
+        return invalidInput(errors);
     }
 
-    /**
-     * Handles invalid request arguments such as malformed UUID path or payload values.
-     *
-     * @param ex the illegal argument exception
-     * @return error response with BAD_REQUEST status
-     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<ProblemDetail> handleHandlerMethodValidation(HandlerMethodValidationException exception) {
+        Map<String, List<String>> errors = new LinkedHashMap<>();
+        exception.getParameterValidationResults().forEach(result -> result.getResolvableErrors().forEach(error -> errors
+                .computeIfAbsent(result.getMethodParameter().getParameterName() == null ? "request"
+                        : result.getMethodParameter().getParameterName(), field -> new ArrayList<>())
+                .add(error.getDefaultMessage() == null ? "Invalid value" : error.getDefaultMessage())));
+        return invalidInput(errors);
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
+            MissingServletRequestParameterException.class, MissingRequestHeaderException.class})
+    public ResponseEntity<ProblemDetail> handleUnreadableRequest(Exception exception) {
+        return ProblemDetails.toInvalidInputResponse(null);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<ProblemDetail> handleIllegalArgumentException(IllegalArgumentException ex) {
-        var applicationError = ApplicationError.validationError(
-                resolveMessageOrDefault("validation.request.argument", "request-argument"),
-                ex.getMessage() != null ? ex.getMessage() : resolveMessageOrDefault("validation.request.failed", "Request validation failed")
-        );
-        return ProblemDetailFromApplicationErrorAssembler.toResponseFromApplicationError(applicationError);
+    public ResponseEntity<ProblemDetail> handleIllegalArgument(IllegalArgumentException exception) {
+        return ProblemDetails.toInvalidInputResponse(exception.getMessage());
     }
 
-    /**
-     * Handles unexpected runtime exceptions not caught by specific handlers.
-     * Maps to a generic unexpected error response.
-     *
-     * @param ex the unhandled runtime exception
-     * @return error response with INTERNAL_SERVER_ERROR status
-     */
-    @ExceptionHandler(RuntimeException.class)
-    public ResponseEntity<ProblemDetail> handleRuntimeException(RuntimeException ex) {
-        var applicationError = ApplicationError.unexpected(
-                resolveMessageOrDefault("error.unexpected.context", "global-exception-handler"),
-                ex.getMessage() != null ? ex.getMessage() : "An unexpected error occurred"
-        );
-        return ProblemDetailFromApplicationErrorAssembler.toResponseFromApplicationError(applicationError);
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ProblemDetail> handleNoResourceFound(NoResourceFoundException exception) {
+        return ProblemDetails.toResponse(ProblemDetails.toProblemDetail(HttpStatus.NOT_FOUND, "NotFound",
+                ProblemDetails.message("Common.NotFound", "The specified resource was not found.")));
     }
 
-    /**
-     * Handles all other exceptions not matched by specific handlers.
-     * Provides a final fallback for any unexpected exception type.
-     *
-     * @param ex the exception
-     * @return error response with INTERNAL_SERVER_ERROR status
-     */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleMethodNotSupported(HttpRequestMethodNotSupportedException exception) {
+        return ProblemDetails.toResponse(ProblemDetails.toProblemDetail(HttpStatus.METHOD_NOT_ALLOWED, "MethodNotAllowed",
+                exception.getMessage()));
+    }
+
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ProblemDetail> handleException(Exception ex) {
-        var applicationError = ApplicationError.unexpected(
-                resolveMessageOrDefault("error.unexpected.context", "global-exception-handler"),
-                ex.getMessage() != null ? ex.getMessage() : "An unexpected error occurred"
-        );
-        return ProblemDetailFromApplicationErrorAssembler.toResponseFromApplicationError(applicationError);
+    public ResponseEntity<ProblemDetail> handleException(Exception exception) {
+        LOGGER.error("Unexpected error", exception);
+        return ProblemDetails.toResponse(ProblemDetails.toProblemDetail(HttpStatus.INTERNAL_SERVER_ERROR, "UnexpectedError",
+                ProblemDetails.message("Common.UnexpectedError", "The platform could not complete the request.")));
     }
 
-    private String resolveMessageOrDefault(String key, String defaultValue, Object... args) {
-        try {
-            var bundle = ResourceBundle.getBundle(MESSAGES_BASENAME, LocaleContextHolder.getLocale());
-            if (!bundle.containsKey(key)) {
-                return defaultValue;
-            }
-            return MessageFormat.format(bundle.getString(key), args);
-        } catch (MissingResourceException ex) {
-            return defaultValue;
-        }
+    private static ResponseEntity<ProblemDetail> invalidInput(Map<String, List<String>> errors) {
+        var problem = ProblemDetails.toProblemDetail(HttpStatus.BAD_REQUEST, ProblemDetails.INVALID_INPUT,
+                ProblemDetails.message("Common.InvalidInput", "One or more values are not valid."));
+        if (!errors.isEmpty()) problem.setProperty("errors", errors);
+        return ProblemDetails.toResponse(problem);
     }
 }
-

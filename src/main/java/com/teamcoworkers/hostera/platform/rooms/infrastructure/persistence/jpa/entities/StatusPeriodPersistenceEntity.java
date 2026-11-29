@@ -10,6 +10,7 @@ import lombok.Setter;
 
 import java.time.LocalDate;
 
+/** JPA persistence model of status periods. */
 @Entity
 @Table(name = "status_periods")
 @Getter

@@ -1,6 +1,6 @@
 package com.teamcoworkers.hostera.platform.rooms.application.internal.queryservices;
 
-import com.teamcoworkers.hostera.platform.rooms.application.queries.GetAllRoomTypesQuery;
+import com.teamcoworkers.hostera.platform.rooms.application.queries.GetAllRoomTypesByPropertyIdQuery;
 import com.teamcoworkers.hostera.platform.rooms.application.queries.GetRoomTypeByIdQuery;
 import com.teamcoworkers.hostera.platform.rooms.application.queryservices.RoomTypeQueryService;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.RoomType;
@@ -19,13 +19,8 @@ public class RoomTypeQueryServiceImpl implements RoomTypeQueryService {
     }
 
     @Override
-    public List<RoomType> handle(GetAllRoomTypesQuery query) {
-        var roomTypes = query.propertyId() == null
-                ? roomTypeRepository.findAll()
-                : roomTypeRepository.findAllByPropertyId(query.propertyId());
-        return roomTypes.stream()
-                .filter(roomType -> query.status() == null || query.status().equalsIgnoreCase(roomType.getStatus().value()))
-                .toList();
+    public List<RoomType> handle(GetAllRoomTypesByPropertyIdQuery query) {
+        return roomTypeRepository.findAllByPropertyId(query.propertyId());
     }
 
     @Override

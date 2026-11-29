@@ -1,6 +1,7 @@
 package com.teamcoworkers.hostera.platform.iam.infrastructure.persistence.jpa.adapters;
 
 import com.teamcoworkers.hostera.platform.iam.domain.model.aggregates.User;
+import com.teamcoworkers.hostera.platform.iam.domain.model.valueobjects.UserRole;
 import com.teamcoworkers.hostera.platform.iam.infrastructure.persistence.jpa.entities.UserPersistenceEntity;
 import com.teamcoworkers.hostera.platform.iam.infrastructure.persistence.jpa.repositories.UserPersistenceRepository;
 import com.teamcoworkers.hostera.platform.shared.infrastructure.events.DomainEventPublisher;
@@ -38,7 +39,7 @@ class UserRepositoryImplTest {
     @Test
     void saveShouldPersistUserAndPublishDomainEvents() {
         // Arrange
-        var user = new User("admin", "password123");
+        var user = new User("admin", "password123", "Admin User", UserRole.OPERATIONS_MANAGER, 1L, java.util.List.of());
 
         var persistenceEntity = new UserPersistenceEntity();
         persistenceEntity.setId(1L);
@@ -77,5 +78,9 @@ class UserRepositoryImplTest {
         assertThat(found).isPresent();
         assertThat(found.get().getId()).isEqualTo(1L);
         assertThat(found.get().getUsername()).isEqualTo("admin");
+        // A row saved before users had a profile gets the default profile
+        assertThat(found.get().getFullName()).isEqualTo("admin");
+        assertThat(found.get().getRole()).isEqualTo(UserRole.OPERATIONS_MANAGER);
+        assertThat(found.get().getOrganizationId()).isEqualTo(1L);
     }
 }

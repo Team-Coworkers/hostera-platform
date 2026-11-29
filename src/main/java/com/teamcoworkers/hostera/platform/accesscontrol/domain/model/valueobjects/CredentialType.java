@@ -1,8 +1,6 @@
 package com.teamcoworkers.hostera.platform.accesscontrol.domain.model.valueobjects;
 
-import java.util.Arrays;
-
-/** Kinds of credential: a key card for a guest or a credential for a staff member. */
+/** Kind of credential. */
 public enum CredentialType {
     GUEST_KEY_CARD("guest-key-card"),
     STAFF_CREDENTIAL("staff-credential");
@@ -13,15 +11,15 @@ public enum CredentialType {
         this.value = value;
     }
 
-    /** @return the value the frontend sends and reads */
     public String value() {
         return value;
     }
 
     public static CredentialType fromValue(String value) {
-        return Arrays.stream(values())
-                .filter(item -> item.value.equals(value))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown credentialType: " + value));
+        if (value != null)
+            for (var candidate : values())
+                if (candidate.value.equalsIgnoreCase(value.trim()) || candidate.name().equalsIgnoreCase(value.trim()))
+                    return candidate;
+        throw new IllegalArgumentException("'%s' is not a valid credential type".formatted(value));
     }
 }

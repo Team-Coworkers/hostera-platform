@@ -1,79 +1,73 @@
 package com.teamcoworkers.hostera.platform.rooms.application.internal.commandservices;
 
-import com.teamcoworkers.hostera.platform.organizations.interfaces.acl.OrganizationsContextFacade;
-import com.teamcoworkers.hostera.platform.rooms.application.commands.CreateStatusPeriodCommand;
-import com.teamcoworkers.hostera.platform.rooms.application.commands.DeleteStatusPeriodCommand;
-import com.teamcoworkers.hostera.platform.rooms.application.commands.UpdateStatusPeriodCommand;
+import com.teamcoworkers.hostera.platform.rooms.application.commands.SetRoomStatusCommand;
 import com.teamcoworkers.hostera.platform.rooms.application.commandservices.StatusPeriodCommandService;
+import com.teamcoworkers.hostera.platform.rooms.application.errors.RoomError;
+import com.teamcoworkers.hostera.platform.rooms.application.internal.outboundservices.acl.ExternalBookingService;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.StatusPeriod;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.DateRange;
-import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.OperationalStatus;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.RoomRepository;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.StatusPeriodRepository;
-import com.teamcoworkers.hostera.platform.shared.application.result.ApplicationError;
 import com.teamcoworkers.hostera.platform.shared.application.result.Result;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Optional;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 
+/**
+ * Sets the operational status of a room over a range of days. The periods of the room on those
+ * days are trimmed, split or removed, so each day keeps one status at most.
+ */
 @Service
 public class StatusPeriodCommandServiceImpl implements StatusPeriodCommandService {
+    /** Longest range of days that one change of status may cover. */
+    public static final int MAX_DAYS_PER_RANGE = 366;
+
     private final StatusPeriodRepository statusPeriodRepository;
     private final RoomRepository roomRepository;
-    private final OrganizationsContextFacade organizationsContextFacade;
+    private final ExternalBookingService externalBookingService;
 
     public StatusPeriodCommandServiceImpl(StatusPeriodRepository statusPeriodRepository, RoomRepository roomRepository,
-                                          OrganizationsContextFacade organizationsContextFacade) {
+                                          ExternalBookingService externalBookingService) {
         this.statusPeriodRepository = statusPeriodRepository;
         this.roomRepository = roomRepository;
-        this.organizationsContextFacade = organizationsContextFacade;
+        this.externalBookingService = externalBookingService;
     }
 
     @Override
-    public Result<StatusPeriod, ApplicationError> handle(CreateStatusPeriodCommand command) {
-        var referenceError = findReferenceError(command.propertyId(), command.roomId());
-        if (referenceError.isPresent()) return Result.failure(referenceError.get());
-        try {
-            var statusPeriod = new StatusPeriod(command.propertyId(), command.roomId(), OperationalStatus.fromValue(command.status()),
-                    DateRange.of(command.startDate(), command.endDate()), command.reason());
-            return Result.success(statusPeriodRepository.save(statusPeriod));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("statusPeriod", e.getMessage()));
+    @Transactional
+    public Result<List<StatusPeriod>, RoomError> handle(SetRoomStatusCommand command) {
+        if (command.startDate() == null || command.endDate() == null) return Result.failure(RoomError.INVALID_DATE_RANGE);
+        var days = ChronoUnit.DAYS.between(command.startDate(), command.endDate()) + 1;
+        if (days < 1 || days > MAX_DAYS_PER_RANGE) return Result.failure(RoomError.INVALID_DATE_RANGE);
+        var found = roomRepository.findById(command.roomId());
+        if (found.isEmpty()) return Result.failure(RoomError.ROOM_NOT_FOUND);
+        var room = found.get();
+        StatusPeriod newStatusPeriod = null;
+        if (command.status() != null) {
+            try {
+                newStatusPeriod = new StatusPeriod(room.getPropertyId(), room.getId(), command.status(),
+                        new DateRange(command.startDate(), command.endDate()), command.reason());
+            } catch (IllegalArgumentException exception) {
+                return Result.failure(RoomError.INVALID_INPUT);
+            }
+            // A day held by a booking takes its status from the booking, never from a status period
+            var heldByBooking = externalBookingService.fetchRoomAssignments(room.getPropertyId(), command.startDate(),
+                            command.endDate(), room.getId()).stream()
+                    .anyMatch(assignment -> assignment.overlaps(command.startDate(), command.endDate()));
+            if (heldByBooking) return Result.failure(RoomError.ROOM_HELD_BY_BOOKING);
         }
-    }
-
-    @Override
-    public Result<StatusPeriod, ApplicationError> handle(UpdateStatusPeriodCommand command) {
-        var existing = statusPeriodRepository.findById(command.statusPeriodId());
-        if (existing.isEmpty())
-            return Result.failure(ApplicationError.notFound("Status_Period", command.statusPeriodId().toString()));
-        var referenceError = findReferenceError(command.propertyId(), command.roomId());
-        if (referenceError.isPresent()) return Result.failure(referenceError.get());
-        try {
-            var statusPeriod = existing.get().updateInformation(command.propertyId(), command.roomId(),
-                    OperationalStatus.fromValue(command.status()), DateRange.of(command.startDate(), command.endDate()), command.reason());
-            return Result.success(statusPeriodRepository.save(statusPeriod));
-        } catch (IllegalArgumentException e) {
-            return Result.failure(ApplicationError.validationError("statusPeriod", e.getMessage()));
+        for (var statusPeriod : statusPeriodRepository.findAllByRoomIdAndPeriod(room.getId(), command.startDate(), command.endDate())) {
+            if (statusPeriod.isWithin(command.startDate(), command.endDate())) {
+                statusPeriodRepository.delete(statusPeriod);
+                continue;
+            }
+            var remainder = statusPeriod.releaseDays(command.startDate(), command.endDate());
+            statusPeriodRepository.save(statusPeriod);
+            remainder.ifPresent(statusPeriodRepository::save);
         }
-    }
-
-    @Override
-    public Result<Long, ApplicationError> handle(DeleteStatusPeriodCommand command) {
-        if (!statusPeriodRepository.existsById(command.statusPeriodId()))
-            return Result.failure(ApplicationError.notFound("Status_Period", command.statusPeriodId().toString()));
-        statusPeriodRepository.deleteById(command.statusPeriodId());
-        return Result.success(command.statusPeriodId());
-    }
-
-    /** The property exists and the room belongs to it. */
-    private Optional<ApplicationError> findReferenceError(Long propertyId, Long roomId) {
-        if (!organizationsContextFacade.existsPropertyById(propertyId))
-            return Optional.of(ApplicationError.notFound("Property", String.valueOf(propertyId)));
-        var roomOfProperty = roomId != null && roomRepository.findById(roomId)
-                .map(room -> room.getPropertyId().equals(propertyId)).orElse(false);
-        if (!roomOfProperty)
-            return Optional.of(ApplicationError.notFound("Room", String.valueOf(roomId)));
-        return Optional.empty();
+        if (newStatusPeriod != null) statusPeriodRepository.save(newStatusPeriod);
+        return Result.success(statusPeriodRepository.findAllByRoomId(room.getId()));
     }
 }
