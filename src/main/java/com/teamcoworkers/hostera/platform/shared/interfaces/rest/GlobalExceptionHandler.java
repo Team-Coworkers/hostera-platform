@@ -31,6 +31,12 @@ import java.util.Map;
 public class GlobalExceptionHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    /** A client that accepts none of the formats of the endpoint gets 406 without a body, since no format fits it. */
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<Void> handleNotAcceptable(org.springframework.web.HttpMediaTypeNotAcceptableException exception) {
+        return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_ACCEPTABLE).build();
+    }
+
     @ExceptionHandler(ContextErrorException.class)
     public ResponseEntity<ProblemDetail> handleContextError(ContextErrorException exception) {
         return ProblemDetails.toResponse(exception.error());

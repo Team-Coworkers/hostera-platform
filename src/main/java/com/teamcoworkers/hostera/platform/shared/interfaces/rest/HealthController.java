@@ -26,7 +26,7 @@ public class HealthController {
         this.dataSource = dataSource;
     }
 
-    @GetMapping(value = "/health", produces = MediaType.TEXT_PLAIN_VALUE)
+    @GetMapping(value = "/health", produces = {MediaType.TEXT_PLAIN_VALUE, MediaType.APPLICATION_JSON_VALUE})
     @Operation(summary = "Check the health of the platform", description = "Answers Healthy when the platform reaches its database, and Unhealthy otherwise.")
     public ResponseEntity<String> health() {
         try (var connection = dataSource.getConnection()) {
