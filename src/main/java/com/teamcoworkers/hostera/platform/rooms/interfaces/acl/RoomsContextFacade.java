@@ -2,6 +2,8 @@ package com.teamcoworkers.hostera.platform.rooms.interfaces.acl;
 
 import com.teamcoworkers.hostera.platform.rooms.application.commands.SetRoomStatusCommand;
 import com.teamcoworkers.hostera.platform.rooms.application.commandservices.StatusPeriodCommandService;
+import com.teamcoworkers.hostera.platform.rooms.application.queries.GetRoomAvailabilityByPropertyIdQuery;
+import com.teamcoworkers.hostera.platform.rooms.application.queryservices.RoomQueryService;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.aggregates.DailyRate;
 import com.teamcoworkers.hostera.platform.rooms.domain.model.valueobjects.OperationalStatus;
 import com.teamcoworkers.hostera.platform.rooms.domain.repositories.DailyRateRepository;
@@ -28,20 +30,27 @@ public class RoomsContextFacade {
     private final DailyRateRepository dailyRateRepository;
     private final StatusPeriodRepository statusPeriodRepository;
     private final StatusPeriodCommandService statusPeriodCommandService;
+    private final RoomQueryService roomQueryService;
 
     public RoomsContextFacade(RoomRepository roomRepository, RoomTypeRepository roomTypeRepository,
                               RatePlanRepository ratePlanRepository, DailyRateRepository dailyRateRepository,
-                              StatusPeriodRepository statusPeriodRepository, StatusPeriodCommandService statusPeriodCommandService) {
+                              StatusPeriodRepository statusPeriodRepository, StatusPeriodCommandService statusPeriodCommandService,
+                              RoomQueryService roomQueryService) {
         this.roomRepository = roomRepository;
         this.roomTypeRepository = roomTypeRepository;
         this.ratePlanRepository = ratePlanRepository;
         this.dailyRateRepository = dailyRateRepository;
         this.statusPeriodRepository = statusPeriodRepository;
         this.statusPeriodCommandService = statusPeriodCommandService;
+        this.roomQueryService = roomQueryService;
     }
 
     /** A room, as other contexts see it. */
     public record RoomSummary(Long id, Long propertyId, String number, Long roomTypeId) {
+    }
+
+    /** Status of a room on one day, as the availability calendar shows it, such as {@code occupied}. */
+    public record RoomDayStatusSummary(Long roomId, String number, String status) {
     }
 
     /** A room type, as other contexts see it. */
@@ -156,5 +165,17 @@ public class RoomsContextFacade {
         return statusPeriodRepository.findAllByPropertyIdAndPeriod(propertyId, date, date).stream()
                 .filter(period -> period.getStatus() == OperationalStatus.NEEDS_CLEANING).map(period -> period.getRoomId())
                 .distinct().toList();
+    }
+
+    /**
+     * @return the status of each room of the property on the date, as the availability calendar shows
+     * it: from the booking that holds the room, then from its status period, or else {@code available}
+     */
+    public List<RoomDayStatusSummary> fetchRoomStatusesOn(Long propertyId, LocalDate date) {
+        if (propertyId == null || date == null) return List.of();
+        return roomQueryService.handle(new GetRoomAvailabilityByPropertyIdQuery(propertyId, date, null)).stream()
+                .map(availability -> new RoomDayStatusSummary(availability.room().getId(), availability.room().getNumber(),
+                        availability.days().getFirst().status().value()))
+                .toList();
     }
 }
